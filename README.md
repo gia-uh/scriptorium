@@ -395,6 +395,8 @@ All six `extend` a `base` theme; build your own by extending any of them. See
   for anything you want listed without citing. Entries are Markdown prose. Set
   `references-label:` (a theme var, or a frontmatter key) to give the section a
   heading — `References`, `Bibliografía`, whatever fits; unset means no heading.
+  For a numbered citation at the end of a sentence, write `A claim [@key].`
+  This renders as “A claim [1].”
   Place `::: references` yourself to control where it lands, e.g. before an
   appendix.
 - **Narrative citations** — to put the author's name in the running text, write

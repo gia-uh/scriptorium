@@ -28,7 +28,7 @@ contract and agree to the following clauses.
 ## Object
 
 The Provider shall design, build and deliver the document system described in
-Annex A, under the terms of this agreement and the applicable law.[@civil]
+Annex A, under the terms of this agreement and the applicable law [@civil].
 
 1. The Provider shall deliver the system no later than 30 November 2026.
 2. The Client shall supply the sample documents listed in Annex A within ten
@@ -50,7 +50,7 @@ instalment within fifteen days of receiving the corresponding invoice.[^vat]
 ## Confidentiality and data protection
 
 Each party shall keep confidential any information it receives from the other
-and process personal data only as the applicable regulation allows.[@gdpr]
+and process personal data only as the applicable regulation allows [@gdpr].
 
 ## Term and termination
 

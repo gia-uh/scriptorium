@@ -32,9 +32,9 @@ The word *abstraction* has been worn smooth by overuse, so let me be concrete.
 An abstraction is a boundary. On one side sits a decision — a data layout, a
 protocol, an ordering rule. On the other side sits everyone who would otherwise
 have to know that decision to get their work done. A good boundary lets them not
-know, and keeps letting them not know as the decision changes.[@parnas1972]
+know, and keeps letting them not know as the decision changes [@parnas1972].
 
-The leaky ones fail that second test.[@spolsky2002] They hide the decision on a sunny
+The leaky ones fail that second test [@spolsky2002]. They hide the decision on a sunny
 day and surface it the moment anything goes wrong, which is exactly when you least
 want a new thing to learn. The abstraction that makes the easy case easy and the
 hard case impossible has not saved you any work; it has only deferred it to the
@@ -47,7 +47,7 @@ cache that exposes `get` and `set` has hidden a hash table, which nobody needed
 hidden. A cache that guarantees a freshness bound has hidden a decision — how
 stale is too stale — that every caller would otherwise have to make and re-make.
 The first is a thin coat of paint; the second is a boundary worth
-defending.[@brooks1975]
+defending [@brooks1975].
 
 The test is simple: name the decision the abstraction makes on your behalf. If
 you cannot name one, you have wrapped a mechanism, not hidden a decision, and the
