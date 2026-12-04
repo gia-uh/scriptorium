@@ -6,7 +6,9 @@ document order, joined by a blank line (matching illiterate's output). Headless
 the CI idempotency check.
 """
 
+import re
 from pathlib import Path
+from textwrap import indent
 
 from .fence import EXT as _EXT
 from .fence import parse_fence
@@ -25,14 +27,33 @@ def _walk_code(src: str):
             yield from _walk_code(node[4])
 
 
+_REFERENCE = re.compile(r"(?m)^([ \t]*)<<([\w.-]+)>>[ \t]*$")
+
+
+def _expand(body: str, fragments: dict[str, str], parents: tuple[str, ...] = ()) -> str:
+    def replace(match: re.Match[str]) -> str:
+        prefix, name = match.groups()
+        if name in parents:
+            chain = " -> ".join((*parents, name))
+            raise ValueError(f"Recursive noweb fragment: {chain}")
+        if name not in fragments:
+            raise ValueError(f"Undefined noweb fragment: {name}")
+        expanded = _expand(fragments[name], fragments, (*parents, name))
+        return indent(expanded.removesuffix("\n"), prefix)
+
+    return _REFERENCE.sub(replace, body)
+
+
 def collect(src: str, doc_stem: str = "doc") -> dict[str, str]:
     """path -> concatenated file contents from all export blocks targeting it."""
     files: dict[str, list[str]] = {}
-    for f, body in _walk_code(src):
+    blocks = list(_walk_code(src))
+    fragments = {f.name: body for f, body in blocks if f.name is not None}
+    for f, body in blocks:
         if not f.tangles:
             continue
         path = f.export or f"{doc_stem}.{_EXT.get(f.lang, 'txt')}"
-        files.setdefault(path, []).append(body)
+        files.setdefault(path, []).append(_expand(body, fragments))
     # illiterate joins same-target blocks with a single newline, preserving each
     # block's own whitespace; the file ends in exactly one trailing newline.
     return {p: "\n".join(blocks).rstrip("\n") + "\n" for p, blocks in files.items()}

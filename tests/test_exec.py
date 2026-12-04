@@ -245,3 +245,16 @@ def test_freeze_per_file_reruns_blocks_after_a_fixed_output(tmp_path):
     r1 = last_prose(src.replace("PROSE", "one"))
     r2 = last_prose(src.replace("PROSE", "one, edited"))
     assert r2 != r1
+
+
+def test_tangle_expands_forward_nested_fragments_with_indentation(tmp_path):
+    source = (
+        "```python {export=example.py}\ndef run():\n    <<body>>\n```\n\n"
+        "```python {name=body}\nvalue = 40\n<<result>>\n```\n\n"
+        "```python {name=result}\nreturn value + 2\n```\n"
+    )
+    tangle_write(source, tmp_path)
+    assert (tmp_path / "example.py").read_text() == (
+        "def run():\n    value = 40\n    return value + 2\n"
+    )
+    assert tangle_test(source, tmp_path) == []
