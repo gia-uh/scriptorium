@@ -9,6 +9,7 @@ import struct
 import subprocess
 import tempfile
 import zlib
+from xml.etree import ElementTree
 
 
 def png(pixel):
@@ -57,6 +58,56 @@ def inspect(pdf, text_color, geometry):
     assert count(text_color) > 10, "foreground color"
 
 
+def inspect_print_probe(pdf):
+    layout = capture("pdftotext", "-layout", pdf, "-").decode()
+    pages = [page for page in layout.split("\f") if page.strip()]
+    assert len(pages) == 4, layout
+    assert all(page.count("Running header") == 1 for page in pages), layout
+    assert "Page note text" in pages[0] and "Contents entry" in pages[0], layout
+    assert "Fixed slide position" in pages[1], layout
+    assert all("Table header" in page for page in pages[2:]), layout
+    assert all(layout.count(f"Row {row:02d}") == 1 for row in range(1, 10)), layout
+    assert '"target"' in capture("pdfinfo", "-dests", pdf).decode()
+    assert "https://example.com/" in capture("pdfinfo", "-url", pdf).decode()
+
+    tree = ElementTree.fromstring(capture("pdftotext", "-bbox", pdf, "-"))
+    for page in tree.findall(".//{*}page"):
+        words = page.findall("{*}word")
+        running = [word for word in words if word.text == "Running"]
+        assert len(running) == 1
+        left, top, bottom = (
+            float(running[0].attrib[key]) for key in ("xMin", "yMin", "yMax")
+        )
+        assert 0 <= top < bottom <= 18
+        assert words[:2] == [running[0], words[1]] and words[1].text == "header"
+        assert abs((left + float(words[1].attrib["xMax"])) / 2 - 112.5) < 0.1
+        assert all(float(word.attrib["yMin"]) >= bottom for word in words[2:])
+        for word in words:
+            if word.text == "Fixed":
+                assert abs(float(word.attrib["xMin"]) - 48) < 0.1
+                assert 91 < float(word.attrib["yMin"]) < 94
+
+    pixels = capture("pdftoppm", "-r", "96", "-f", "2", "-l", "2", "-singlefile", pdf)
+    magic, size, maximum, rgb = pixels.split(b"\n", 3)
+    assert (magic, size, maximum) == (b"P6", b"300 240", b"255")
+    assert len(rgb) == 300 * 240 * 3
+
+    def bounds(color):
+        points = [(i % 300, i // 300) for i in range(300 * 240)
+                  if rgb[i * 3:i * 3 + 3] == color]
+        assert points, color
+        columns, rows = zip(*points)
+        return min(columns), max(columns), min(rows), max(rows)
+
+    left = bounds(bytes((255, 0, 0)))
+    right = bounds(bytes((0, 0, 255)))
+    marker = bounds(bytes((0, 128, 0)))
+    assert 36 <= left[0] <= 37 and 262 <= marker[1] < 264, (left, marker)
+    assert left[1] < right[0] < right[1] < marker[0], (left, right, marker)
+    assert 21 <= left[3] - left[2] <= 23 and left[2:] == right[2:], (left, right)
+    assert abs((marker[1] - marker[0]) - (marker[3] - marker[2])) <= 1, marker
+
+
 def main():
     manifest = Path(__file__).with_name("Cargo.toml").resolve()
     cargo = os.environ.get("CARGO", "cargo")
@@ -99,7 +150,8 @@ def main():
             path.unlink()
             assert not run(mode).exists()
             path.write_bytes(original)
-    print("5 standalone consumer cases passed")
+        inspect_print_probe(run("probe"))
+    print("6 standalone consumer cases passed")
 
 
 if __name__ == "__main__":

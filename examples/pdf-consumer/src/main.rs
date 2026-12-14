@@ -3,6 +3,7 @@ use std::{env, fs, path::PathBuf};
 use scriptorium_pdf::{PageDefaults, PrintInput, PrintSettings, RenderError, Stylesheet, render};
 
 const HTML: &str = include_str!("../fixture/book.html");
+const PRINT_PROBE: &str = include_str!("../fixture/print-probe.html");
 const BASE: &str = include_str!("../fixture/base.css");
 const PRINT: &str = include_str!("../fixture/print.css");
 
@@ -26,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut settings = PrintSettings::default();
     match mode {
         "defaults" => {}
+        "probe" => stylesheets.clear(),
         "reverse" => stylesheets.reverse(),
         "explicit" | "image" | "font" => {
             settings.page = PageDefaults {
@@ -37,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err(format!("unknown mode {mode}").into()),
     }
     let job = PrintInput {
-        html: HTML.into(),
+        html: if mode == "probe" { PRINT_PROBE } else { HTML }.into(),
         document_path: "pages/book.html".into(),
         asset_root: PathBuf::from(root),
         stylesheets,
