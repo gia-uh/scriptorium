@@ -398,10 +398,18 @@ impl Staging {
         if let NodeData::Element { name, attrs, .. } = &node.data {
             let mut attrs = attrs.borrow_mut();
             let tag = name.local.as_ref();
-            let stylesheet = tag == "link"
-                && attrs.iter().any(|attr| {
-                    &*attr.name.local == "rel" && attr.value.eq_ignore_ascii_case("stylesheet")
-                });
+            let mut stylesheet = false;
+            if tag == "link"
+                && let Some(rel) = attrs.iter_mut().find(|attr| &*attr.name.local == "rel")
+                && rel
+                    .value
+                    .split_ascii_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("stylesheet"))
+            {
+                // The print backend recognizes only this exact relation.
+                rel.value = "stylesheet".into();
+                stylesheet = true;
+            }
             for attr in attrs.iter_mut() {
                 let key = attr.name.local.as_ref();
                 let kind = match (tag, key) {

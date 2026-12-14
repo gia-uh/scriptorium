@@ -89,18 +89,45 @@ fn resources_have_explicit_bases_and_never_escape() {
     )
     .unwrap();
     let pdf = root.path().join("import.pdf");
-    save(
-        input(
+    for rel in [
+        "stylesheet",
+        "stylesheet preload",
+        "preload STYLESHEET",
+        " stylesheet ",
+        "preload\tStyleSheet",
+    ] {
+        let job = |href| {
+            input(
+                root.path(),
+                &format!("<link rel='{rel}' href='{href}'><p>Imported color</p>"),
+            )
+        };
+        save(job("../styles/linked.css"), &pdf);
+        let xml = inspect("pdftohtml", &["-xml", "-i", "-stdout"], &pdf, false);
+        assert!(
+            xml.contains("color=\"#008000\"") && xml.contains("Imported color"),
+            "{rel:?}: {xml}"
+        );
+        assert!(
+            matches!(
+                render(job("../styles/missing.css")),
+                Err(RenderError::Resource { referrer, url, .. })
+                    if referrer == "pages/book.html" && url == "../styles/missing.css"
+            ),
+            "{rel:?}"
+        );
+    }
+    for rel in [
+        "preload",
+        "alternate-stylesheet",
+        "preload\u{00a0}stylesheet",
+    ] {
+        let job = input(
             root.path(),
-            "<link rel=stylesheet href=../styles/linked.css><p>Imported color</p>",
-        ),
-        &pdf,
-    );
-    let xml = inspect("pdftohtml", &["-xml", "-i", "-stdout"], &pdf, false);
-    assert!(
-        xml.contains("color=\"#008000\"") && xml.contains("Imported color"),
-        "{xml}"
-    );
+            &format!("<link rel='{rel}' href='../styles/missing.css'><p>Text</p>"),
+        );
+        assert!(render(job).is_ok(), "{rel:?}");
+    }
 
     let mut job = input(root.path(), "Example");
     job.settings.fallback_fonts.push("fonts/missing.ttf".into());
