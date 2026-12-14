@@ -1,0 +1,197 @@
+use std::{fs, path::Path, process::Command};
+
+use scriptorium_pdf::{PageDefaults, PrintInput, PrintSettings, RenderError, render};
+
+fn input(root: &Path, html: &str) -> PrintInput {
+    PrintInput {
+        html: html.into(),
+        document_path: "pages/book.html".into(),
+        asset_root: root.into(),
+        stylesheets: Vec::new(),
+        settings: PrintSettings::default(),
+    }
+}
+
+fn save(job: PrintInput, path: &Path) {
+    fs::write(path, render(job).unwrap().bytes).unwrap();
+}
+
+fn inspect(command: &str, args: &[&str], pdf: &Path, stdout_file: bool) -> String {
+    let mut command = Command::new(command);
+    command.args(args).arg(pdf);
+    if stdout_file {
+        command.arg("-");
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn explicit_geometry_and_author_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("page.pdf");
+    let mut job = input(dir.path(), "<p>Example</p>");
+    job.settings.page = PageDefaults {
+        width: 320.0,
+        height: 180.0,
+        margins: [12.0; 4],
+    };
+    save(job.clone(), &pdf);
+    assert!(inspect("pdfinfo", &[], &pdf, false).contains("240 x 135 pts"));
+    job.html = "<style>@page {size: 200px 100px}</style>Example".into();
+    save(job.clone(), &pdf);
+    assert!(inspect("pdfinfo", &[], &pdf, false).contains("150 x 75 pts"));
+    job.settings.page.width = f32::NAN;
+    assert!(matches!(render(job), Err(RenderError::InvalidSettings(_))));
+}
+
+#[test]
+fn resources_have_explicit_bases_and_never_escape() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("styles/deep")).unwrap();
+    fs::write(
+        root.path().join("styles/linked.css"),
+        "@import 'deep/print.css' print;",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("styles/deep/print.css"),
+        "p { background: url(../no%20image.png) }",
+    )
+    .unwrap();
+
+    let job = input(
+        root.path(),
+        "<link rel=stylesheet href=../styles/linked.css><p>Text</p>",
+    );
+    assert!(matches!(
+        render(job),
+        Err(RenderError::Resource { referrer, url, .. })
+            if referrer == "styles/deep/print.css" && url == "../no%20image.png"
+    ));
+    for url in [
+        "%2e%2e/%2e%2e/outside.png",
+        "https://example.com/image.png",
+        "//example.com/image.png",
+        "file:///image.png",
+    ] {
+        let job = input(root.path(), &format!("<img src='{url}'>"));
+        assert!(matches!(
+            render(job),
+            Err(RenderError::Resource { referrer, url: actual, .. })
+                if referrer == "pages/book.html" && actual == url
+        ));
+    }
+    fs::write(
+        root.path().join("styles/deep/print.css"),
+        "p { color: #008000 }",
+    )
+    .unwrap();
+    let pdf = root.path().join("import.pdf");
+    save(
+        input(
+            root.path(),
+            "<link rel=stylesheet href=../styles/linked.css><p>Imported color</p>",
+        ),
+        &pdf,
+    );
+    let xml = inspect("pdftohtml", &["-xml", "-i", "-stdout"], &pdf, false);
+    assert!(
+        xml.contains("color=\"#008000\"") && xml.contains("Imported color"),
+        "{xml}"
+    );
+
+    let mut job = input(root.path(), "Example");
+    job.settings.fallback_fonts.push("fonts/missing.ttf".into());
+    assert!(
+        matches!(render(job), Err(RenderError::Resource { url, .. }) if url == "/fonts/missing.ttf")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_cannot_escape_the_asset_root() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("staged");
+    fs::create_dir(&root).unwrap();
+    fs::write(parent.path().join("outside.svg"), "<svg/>").unwrap();
+    std::os::unix::fs::symlink("../outside.svg", root.join("escape.svg")).unwrap();
+    let job = input(&root, "<img src='/escape.svg'>");
+    assert!(matches!(
+        render(job),
+        Err(RenderError::Resource { referrer, url, .. })
+            if referrer == "pages/book.html" && url == "/escape.svg"
+    ));
+}
+
+#[test]
+fn numbered_bookmark_and_exact_code_faces() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, source) in [
+        ("regular.ttf", "DejaVuSansMono.ttf"),
+        ("bold.ttf", "DejaVuSansMono-Bold.ttf"),
+    ] {
+        fs::copy(
+            Path::new("/usr/share/fonts/truetype/dejavu").join(source),
+            root.path().join(name),
+        )
+        .unwrap();
+    }
+    let html = r#"<!doctype html><meta charset="utf-8">
+        <style>
+        @font-face { font-family: Fixture Code; src: url(/regular.ttf); font-weight: 400 }
+        @font-face { font-family: Fixture Code; src: url(/bold.ttf); font-weight: 700 }
+        h1::before { content: "1"; display: block }
+        h1 { bookmark-label: attr(data-outline) }
+        pre { font-family: Fixture Code, monospace }
+        </style>
+        <h1 id="heading" data-outline="1. The heading">The heading</h1>
+        <pre>regular <b>def bold</b></pre>"#;
+    let pdf = root.path().join("risk.pdf");
+    save(input(root.path(), html), &pdf);
+    let fonts = inspect("pdffonts", &[], &pdf, false);
+    assert!(
+        fonts
+            .lines()
+            .any(|line| line.contains("+DejaVuSansMono ") && line.contains("yes")),
+        "{fonts}"
+    );
+    assert!(
+        fonts
+            .lines()
+            .any(|line| line.contains("+DejaVuSansMono-Bold") && line.contains("yes")),
+        "{fonts}"
+    );
+    let text = inspect("pdftotext", &["-layout"], &pdf, true);
+    assert!(text.contains("regular def bold"), "{text}");
+    assert!(text.contains("The heading"), "{text}");
+    assert!(inspect("pdfinfo", &["-dests"], &pdf, false).contains("heading"));
+    let outline = inspect("pdftohtml", &["-xml", "-i", "-stdout"], &pdf, false);
+    assert!(outline.contains(">1. The heading</item>"), "{outline}");
+}
+
+#[test]
+fn explicit_fallback_order_selects_embedded_face() {
+    let dir = tempfile::tempdir().unwrap();
+    let font_dir = Path::new("/usr/share/fonts/truetype/dejavu");
+    let mono = "DejaVuSansMono.ttf";
+    let serif = "DejaVuSerif.ttf";
+    for name in [mono, serif] {
+        fs::copy(font_dir.join(name), dir.path().join(name)).unwrap();
+    }
+    let pdf = dir.path().join("fallback.pdf");
+    let mut job = input(
+        dir.path(),
+        "<p style='font-family: Unavailable'>Fallback</p>",
+    );
+    for (first, second, actual) in [
+        (mono, serif, "+DejaVuSansMono "),
+        (serif, mono, "+DejaVuSerif "),
+    ] {
+        job.settings.fallback_fonts = vec![first.into(), second.into()];
+        save(job.clone(), &pdf);
+        let fonts = inspect("pdffonts", &[], &pdf, false);
+        assert!(fonts.contains(actual), "{fonts}");
+    }
+}

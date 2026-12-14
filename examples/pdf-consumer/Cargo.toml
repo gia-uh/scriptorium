@@ -1,0 +1,17 @@
+[package]
+name = "scriptorium-pdf-consumer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+scriptorium-pdf = { path = "../../crates/scriptorium-pdf" }
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.umbruch]
+opt-level = 1
+codegen-units = 256
+debug-assertions = false
+overflow-checks = false

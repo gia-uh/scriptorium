@@ -1,0 +1,19 @@
+[package]
+name = "scriptorium-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+umbruch = { version = "=0.9.1", git = "https://github.com/manuel-rhdt/umbruch", rev = "834af439f219a81342b7b5bfd6cc98b4c6f53229", default-features = false, features = ["fontconfig", "embedded-fonts"] }
+cssparser = "0.38"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40.1"
+percent-encoding = "2"
+tempfile = "3"
+thiserror = "2"
+log = "0.4"
+data-url = "0.3"
+xml5ever = "0.40"
