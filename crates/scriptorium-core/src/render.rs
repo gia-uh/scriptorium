@@ -1,5 +1,5 @@
 use crate::{
-    Block, Code, Heading, Input, Publication, Result, Theme, escape, scalar, scan, template,
+    Block, Code, Heading, Input, Origin, Publication, Result, Theme, escape, scalar, scan, template,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use regex::Regex;
@@ -21,6 +21,43 @@ static PERCENT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?u)\d+(?:[.,]\d+)?%[,.;:!?)\]»”’]+").unwrap());
 static INLINE_ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\{([^{}\n]*)\}").unwrap());
 static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+
+pub(crate) type AssetOrigins = BTreeMap<(Vec<u8>, Vec<u8>, String), Origin>;
+
+#[derive(Default)]
+struct AssetMarkup {
+    html: String,
+    spans: Vec<(usize, usize, bool)>,
+}
+
+impl AssetMarkup {
+    fn push(&mut self, html: &str, source: usize, raw: bool) {
+        self.spans.push((self.html.len(), source, raw));
+        self.html.push_str(html);
+        self.html.push(' ');
+    }
+
+    fn source(&self, tag: usize, attribute: usize) -> usize {
+        let span = self.spans.partition_point(|(start, _, _)| *start <= tag);
+        let (start, source, raw) = self.spans[span - 1];
+        source + if raw { attribute - start } else { 0 }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RenderedBlock {
+    pub block: Block,
+    pub asset_origins: AssetOrigins,
+}
+
+impl From<Block> for RenderedBlock {
+    fn from(block: Block) -> Self {
+        Self {
+            block,
+            ..Self::default()
+        }
+    }
+}
 
 pub(crate) struct Compiler<'a> {
     input: &'a Input,
@@ -68,7 +105,7 @@ impl<'a> Compiler<'a> {
         offset: usize,
         level_offset: u8,
         scoped: bool,
-    ) -> Result<Vec<Block>> {
+    ) -> Result<Vec<RenderedBlock>> {
         let options = Options::ENABLE_TABLES
             | Options::ENABLE_MATH
             | Options::ENABLE_HEADING_ATTRIBUTES
@@ -80,24 +117,30 @@ impl<'a> Compiler<'a> {
                 offset + node.range.start..offset + node.range.end,
             );
             match node.kind {
-                scan::Kind::Break => blocks.push(Block {
-                    page_break: true,
-                    origin,
-                    ..Block::default()
-                }),
+                scan::Kind::Break => blocks.push(
+                    Block {
+                        page_break: true,
+                        origin,
+                        ..Block::default()
+                    }
+                    .into(),
+                ),
                 scan::Kind::Component(info, content, start) => {
                     let (name, mods, attrs) = scan::attributes(info);
                     if name == "toc" {
-                        blocks.push(Block {
-                            contents: Some(
-                                attrs
-                                    .get("title")
-                                    .map(scalar)
-                                    .unwrap_or_else(|| "Contents".into()),
-                            ),
-                            origin,
-                            ..Block::default()
-                        });
+                        blocks.push(
+                            Block {
+                                contents: Some(
+                                    attrs
+                                        .get("title")
+                                        .map(scalar)
+                                        .unwrap_or_else(|| "Contents".into()),
+                                ),
+                                origin,
+                                ..Block::default()
+                            }
+                            .into(),
+                        );
                         continue;
                     }
                     let hint = self.theme.hints.get(name);
@@ -133,7 +176,8 @@ impl<'a> Compiler<'a> {
                     props
                         .entry("variant".into())
                         .or_insert_with(|| mods.join(" ").into());
-                    let child_html: String = children.iter().map(|b| b.html.as_str()).collect();
+                    let child_html: String =
+                        children.iter().map(|b| b.block.html.as_str()).collect();
                     let trimmed = child_html.trim();
                     let inner = trimmed
                         .strip_prefix("<p>")
@@ -158,12 +202,21 @@ impl<'a> Compiler<'a> {
                             .join(" ");
                         format!("<div class=\"{}\">{child_html}</div>", escape(&classes))
                     };
-                    blocks.push(Block {
-                        html,
-                        master: master.map(str::to_owned),
-                        keep,
-                        origin,
-                        ..Block::default()
+                    let mut asset_origins = AssetOrigins::new();
+                    for child in children {
+                        for (key, origin) in child.asset_origins {
+                            asset_origins.entry(key).or_insert(origin);
+                        }
+                    }
+                    blocks.push(RenderedBlock {
+                        block: Block {
+                            html,
+                            master: master.map(str::to_owned),
+                            keep,
+                            origin,
+                            ..Block::default()
+                        },
+                        asset_origins,
                     });
                 }
                 scan::Kind::Markdown(markdown) => {
@@ -231,7 +284,7 @@ impl<'a> Compiler<'a> {
         span: Range<usize>,
         level_offset: u8,
         scoped: bool,
-    ) -> Result<Option<Block>> {
+    ) -> Result<Option<RenderedBlock>> {
         let origin = self
             .prepared
             .origin(self.input, base + span.start..base + span.end);
@@ -239,6 +292,7 @@ impl<'a> Compiler<'a> {
             origin,
             ..Block::default()
         };
+        let mut asset_origins = AssetOrigins::new();
         match &events[0].0 {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let info = match kind {
@@ -295,7 +349,7 @@ impl<'a> Compiler<'a> {
                 }
                 block.code = Some(self.code.len());
                 self.code.push(code);
-                return Ok(Some(block));
+                return Ok(Some(block.into()));
             }
             Event::Start(Tag::Heading {
                 level, id, classes, ..
@@ -327,7 +381,8 @@ impl<'a> Compiler<'a> {
                 if scoped {
                     classes.push("unlisted".into());
                 }
-                let inner = self.fragment(&events[1..events.len() - 1], text)?;
+                let inner =
+                    self.fragment(&events[1..events.len() - 1], text, base, &mut asset_origins)?;
                 let attrs = if classes.is_empty() {
                     String::new()
                 } else {
@@ -344,7 +399,10 @@ impl<'a> Compiler<'a> {
                     explicit: id.is_some(),
                     classes,
                 });
-                return Ok(Some(block));
+                return Ok(Some(RenderedBlock {
+                    block,
+                    asset_origins,
+                }));
             }
             _ => {}
         }
@@ -360,17 +418,60 @@ impl<'a> Compiler<'a> {
         {
             block.html = self.math(tex, true)?;
         } else {
-            block.html = self.fragment(events, text)?;
+            if matches!(events[0].0, Event::Start(Tag::HtmlBlock)) {
+                self.record_assets(
+                    &text[span.clone()],
+                    |_, at| base + span.start + at,
+                    &mut asset_origins,
+                );
+                block.html = self.fragment(events, text, base, &mut AssetOrigins::new())?;
+            } else {
+                block.html = self.fragment(events, text, base, &mut asset_origins)?;
+            }
         }
         if block.html.trim().is_empty() {
             Ok(None)
         } else {
-            Ok(Some(block))
+            Ok(Some(RenderedBlock {
+                block,
+                asset_origins,
+            }))
         }
     }
 
-    fn fragment(&mut self, events: &[(Event<'_>, Range<usize>)], text: &str) -> Result<String> {
+    fn record_assets(
+        &self,
+        html: &str,
+        source: impl Fn(usize, usize) -> usize,
+        origins: &mut AssetOrigins,
+    ) {
+        for tag in crate::html::start_tags(html) {
+            for (key, value) in &tag.attributes {
+                if crate::html::asset_attribute(&tag.name, key) {
+                    let at = source(tag.span.start, value.span.start);
+                    if let Some(origin) = self.prepared.origin(self.input, at..at + 1) {
+                        origins
+                            .entry((
+                                tag.name.to_vec(),
+                                key.to_vec(),
+                                crate::html::text(value).into(),
+                            ))
+                            .or_insert(origin);
+                    }
+                }
+            }
+        }
+    }
+
+    fn fragment(
+        &mut self,
+        events: &[(Event<'_>, Range<usize>)],
+        text: &str,
+        base: usize,
+        origins: &mut AssetOrigins,
+    ) -> Result<String> {
         let mut output = Vec::new();
+        let mut markup = AssetMarkup::default();
         let mut index = 0;
         let mut link_depth = 0;
         let mut emphasis = Vec::new();
@@ -491,6 +592,7 @@ impl<'a> Compiler<'a> {
                         };
                         format!("<img src=\"{source}\" alt=\"{alt}\"{title}{attrs} />")
                     };
+                    markup.push(&rendered, base + range.start, false);
                     output.push(Event::Html(rendered.into()));
                     if !remaining.is_empty() {
                         output.push(Event::Text(remaining.to_owned().into()));
@@ -551,12 +653,19 @@ impl<'a> Compiler<'a> {
                     }
                     output.push(Event::Html(svg.into()));
                 }
+                Event::InlineHtml(raw) => {
+                    markup.push(raw, base + range.start, true);
+                    output.push(event.clone().into_static());
+                }
                 Event::Text(value) if link_depth == 0 && &text[range.clone()] == value.as_ref() => {
                     emit_text(&mut output, value, text, range.start);
                 }
                 _ => output.push(event.clone().into_static()),
             }
         }
+        // Preserve the tokenizer state across inline events, including raw-text
+        // elements whose contents may look like real tags to the Markdown parser.
+        self.record_assets(&markup.html, |tag, attr| markup.source(tag, attr), origins);
         let mut html = String::new();
         html::push_html(&mut html, output.into_iter());
         Ok(crate::html::without_comments(html))
@@ -733,7 +842,7 @@ pub(crate) fn document(publication: &Publication) -> Result<String> {
         .syntax-comment{color:#64748b}.syntax-keyword,.syntax-storage{color:#7c3aed}
         .syntax-string{color:#15803d}.syntax-constant{color:#a16207}.syntax-function{color:#1d4ed8}");
     let font = "font-family:var(--heading-font),sans-serif;font-size:7.5pt;color:var(--muted)";
-    if let Some(masters) = masters {
+    if !deck && let Some(masters) = masters {
         for (key, value) in masters {
             let name = scalar(key);
             if name != "body" {
@@ -771,6 +880,15 @@ pub(crate) fn document(publication: &Publication) -> Result<String> {
             }
         }
     }
+    if deck {
+        // Clip the fixed body while allowing the renderer to paint the positioned counter.
+        css.push_str(
+            ".slide.content,.slide.section{overflow:visible}
+             .slide.content>.slide-body,.slide.section>.slide-body{overflow:hidden}
+             .slide .toc-pg[data-slide]{font-family:var(--mono);font-size:12pt;font-weight:700;color:var(--accent)}
+             .slide .toc-pg[data-slide]::after{content:none}",
+        );
+    }
     let title = meta.get("title").map(scalar).unwrap_or_default();
     let mut out = format!(
         "<!DOCTYPE html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{}</title><style>{css}</style></head><body class=\"document\">",
@@ -786,22 +904,7 @@ pub(crate) fn document(publication: &Publication) -> Result<String> {
             out.push_str("<div class=\"pagebreak\"></div>");
         } else if let Some(title) = &block.contents {
             if !publication.screen {
-                out.push_str(&format!(
-                    "<div class=\"unit\"><div class=\"toc-h\">{}</div></div>",
-                    escape(title)
-                ));
-                let depth = meta.get("toc_depth").and_then(Value::as_u64).unwrap_or(2);
-                for heading in publication.blocks.iter().filter_map(|b| b.heading.as_ref()) {
-                    if u64::from(heading.level) <= depth
-                        && !heading.classes.iter().any(|c| c == "unlisted")
-                    {
-                        let Heading {
-                            level, id, label, ..
-                        } = heading;
-                        let id = escape(id);
-                        out.push_str(&format!("<div class=\"unit\"><a class=\"toc-entry toc-l{level}\" href=\"#{id}\"><span class=\"toc-txt\">{}</span><span class=\"toc-lead\"></span><span class=\"toc-pg\" data-ref=\"#{id}\"></span></a></div>", escape(label)));
-                    }
-                }
+                emit_contents(publication, title, None, &mut out);
             }
         } else if let Some(master) = &block.master {
             let classes = masters
@@ -824,6 +927,45 @@ pub(crate) fn document(publication: &Publication) -> Result<String> {
     Ok(out)
 }
 
+fn emit_contents(
+    publication: &Publication,
+    title: &str,
+    slide_targets: Option<&BTreeMap<&str, usize>>,
+    out: &mut String,
+) {
+    out.push_str(&format!(
+        "<div class=\"unit\"><div class=\"toc-h\">{}</div></div>",
+        escape(title)
+    ));
+    let depth = publication
+        .metadata
+        .get("toc_depth")
+        .and_then(Value::as_u64)
+        .unwrap_or(2);
+    for heading in publication
+        .blocks
+        .iter()
+        .filter_map(|block| block.heading.as_ref())
+    {
+        let Heading {
+            level,
+            id,
+            label,
+            classes,
+            ..
+        } = heading;
+        if u64::from(*level) > depth || classes.iter().any(|class| class == "unlisted") {
+            continue;
+        }
+        let page = slide_targets.and_then(|targets| targets.get(id.as_str()));
+        let (attr, number) = page.map_or(("", String::new()), |page| {
+            (" data-slide", page.to_string())
+        });
+        let id = escape(id);
+        out.push_str(&format!("<div class=\"unit\"><a class=\"toc-entry toc-l{level}\" href=\"#{id}\"><span class=\"toc-txt\">{}</span><span class=\"toc-lead\"></span><span class=\"toc-pg\" data-ref=\"#{id}\"{attr}>{number}</span></a></div>", escape(label)));
+    }
+}
+
 fn emit_slides(publication: &Publication, out: &mut String) {
     let mut slides = Vec::<(&str, Vec<&Block>)>::new();
     if publication
@@ -843,7 +985,7 @@ fn emit_slides(publication: &Publication, out: &mut String) {
     for block in publication
         .blocks
         .iter()
-        .filter(|b| b.page_break || !b.html.trim().is_empty())
+        .filter(|b| b.page_break || !b.html.trim().is_empty() || b.contents.is_some())
     {
         let heading = block.heading.as_ref().map(|h| h.level);
         if block.page_break || block.master.is_some() || matches!(heading, Some(1 | 2)) {
@@ -858,6 +1000,18 @@ fn emit_slides(publication: &Publication, out: &mut String) {
         }
     }
     flush(&mut slides, &mut pending);
+    let slide_targets = slides
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (_, blocks))| {
+            blocks.iter().filter_map(move |block| {
+                block
+                    .heading
+                    .as_ref()
+                    .map(|heading| (heading.id.as_str(), i + 1))
+            })
+        })
+        .collect();
     let total = slides.len();
     for (i, (kind, blocks)) in slides.into_iter().enumerate() {
         out.push_str(&format!("<div class=\"slide {}\">", escape(kind)));
@@ -872,7 +1026,11 @@ fn emit_slides(publication: &Publication, out: &mut String) {
         } else {
             out.push_str("<div class=\"slide-body\">");
             for block in blocks {
-                out.push_str(&format!("<div class=\"unit\">{}</div>", block.html));
+                if let Some(title) = &block.contents {
+                    emit_contents(publication, title, Some(&slide_targets), out);
+                } else {
+                    out.push_str(&format!("<div class=\"unit\">{}</div>", block.html));
+                }
             }
             out.push_str(&format!(
                 "</div><div class=\"slide-counter\">{} / {total}</div>",

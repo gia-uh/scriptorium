@@ -87,6 +87,15 @@ pub(crate) fn attr<'a>(tag: &'a StartTag<usize>, name: &[u8]) -> Option<&'a str>
     tag.attributes.get(name).map(|value| text(value))
 }
 
+pub(crate) fn asset_attribute(tag: &[u8], key: &[u8]) -> bool {
+    match key {
+        b"src" => matches!(tag, b"img" | b"audio" | b"video" | b"source" | b"script"),
+        b"poster" => tag == b"video",
+        b"data" => tag == b"object",
+        _ => false,
+    }
+}
+
 pub(crate) fn tag_starts(html: &str, name: &[u8]) -> std::collections::BTreeSet<usize> {
     start_tags(html)
         .filter(|tag| tag.name.as_slice() == name)

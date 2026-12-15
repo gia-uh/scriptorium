@@ -13,6 +13,43 @@ pub(crate) struct Prepared {
     offsets: Vec<usize>,
 }
 
+#[derive(Default)]
+struct Replacement {
+    text: String,
+    copied: Vec<(usize, Vec<usize>)>,
+}
+
+impl Replacement {
+    fn push(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
+    fn copy(&mut self, source: &Prepared, range: Range<usize>) {
+        self.copied
+            .push((self.text.len(), source.offsets[range.clone()].to_vec()));
+        self.push(&source.text[range]);
+    }
+
+    fn append(&mut self, other: &Self) {
+        self.copied.extend(
+            other
+                .copied
+                .iter()
+                .map(|(at, offsets)| (self.text.len() + at, offsets.clone())),
+        );
+        self.push(&other.text);
+    }
+}
+
+impl From<String> for Replacement {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+}
+
 impl Prepared {
     fn new(text: &str) -> Self {
         Self {
@@ -21,7 +58,16 @@ impl Prepared {
         }
     }
 
-    pub(crate) fn edit(&mut self, mut edits: Vec<(Range<usize>, String)>) {
+    pub(crate) fn edit(&mut self, edits: Vec<(Range<usize>, String)>) {
+        self.edit_mapped(
+            edits
+                .into_iter()
+                .map(|(range, text)| (range, text.into()))
+                .collect(),
+        );
+    }
+
+    fn edit_mapped(&mut self, mut edits: Vec<(Range<usize>, Replacement)>) {
         edits.sort_by_key(|(range, _)| range.start);
         let mut text = String::new();
         let mut offsets = Vec::new();
@@ -32,8 +78,12 @@ impl Prepared {
             }
             text.push_str(&self.text[cursor..range.start]);
             offsets.extend_from_slice(&self.offsets[cursor..range.start]);
-            text.push_str(&value);
-            offsets.extend(std::iter::repeat_n(self.offsets[range.start], value.len()));
+            let start = text.len();
+            text.push_str(&value.text);
+            offsets.resize(text.len(), self.offsets[range.start]);
+            for (at, copied) in value.copied {
+                offsets[start + at..start + at + copied.len()].copy_from_slice(&copied);
+            }
             cursor = range.end;
         }
         text.push_str(&self.text[cursor..]);
@@ -45,7 +95,7 @@ impl Prepared {
     pub fn origin(&self, input: &Input, span: Range<usize>) -> Option<Origin> {
         let start = self.offsets[span.start];
         let last = self.offsets[span.end.saturating_sub(1)];
-        input.origin(start..last + 1)
+        input.origin(start..last.max(start) + 1)
     }
 
     pub(crate) fn spans(&self, pattern: &Regex) -> Vec<(Range<usize>, Vec<String>)> {
@@ -129,14 +179,22 @@ fn footnotes(prepared: &mut Prepared, mode: &str, warnings: &mut Vec<String>) {
         .spans(&NOTE_DEF)
         .into_iter()
         .map(|(range, c)| {
-            defs.insert(
-                c[0].clone(),
-                c[1].lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            );
+            let mut body = Replacement::default();
+            let definition = NOTE_DEF.captures(&prepared.text[range.clone()]).unwrap();
+            let content = definition.get(2).unwrap();
+            let mut line_start = range.start + content.start();
+            for line in content.as_str().split_inclusive('\n') {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    if !body.text.is_empty() {
+                        body.push(" ");
+                    }
+                    let start = line_start + line.len() - line.trim_start().len();
+                    body.copy(prepared, start..start + trimmed.len());
+                }
+                line_start += line.len();
+            }
+            defs.insert(c[0].clone(), body);
             (range, String::new())
         })
         .collect();
@@ -190,16 +248,20 @@ fn footnotes(prepared: &mut Prepared, mode: &str, warnings: &mut Vec<String>) {
         let id = format!("{}-{}", chapter + 1, number + 1);
         let html = if mode == "page" {
             if index == 0 {
-                format!("<span class=\"footnote-inline\">{}</span>", defs[key])
+                let mut note = Replacement::default();
+                note.push("<span class=\"footnote-inline\">");
+                note.append(&defs[key]);
+                note.push("</span>");
+                note
             } else {
-                format!("<sup class=\"footnote-ref\">{}</sup>", number + 1)
+                format!("<sup class=\"footnote-ref\">{}</sup>", number + 1).into()
             }
         } else {
             let suffix = note_suffix(index, *total);
             format!(
                 "<sup class=\"footnote-ref\" id=\"fnref-{id}{suffix}\"><a href=\"#fn-{id}\">{}</a></sup>",
                 number + 1
-            )
+            ).into()
         };
         edits.push((range, html));
     }
@@ -209,20 +271,18 @@ fn footnotes(prepared: &mut Prepared, mode: &str, warnings: &mut Vec<String>) {
             .enumerate()
             .filter(|(_, notes)| !notes.is_empty())
         {
-            let mut section = String::from("\n\n::: footnotes\n");
+            let mut section = Replacement::from(String::from("\n\n::: footnotes\n"));
             for (i, (key, count)) in notes.iter().enumerate() {
                 let id = format!("{}-{}", chapter + 1, i + 1);
                 let back = (0..*count)
                     .map(|j| format!("[↩](#fnref-{id}{})", note_suffix(j, *count)))
                     .collect::<Vec<_>>()
                     .join(" ");
-                section.push_str(&format!(
-                    "{}. <span id=\"fn-{id}\"></span>{} {back}\n",
-                    i + 1,
-                    defs[key]
-                ));
+                section.push(&format!("{}. <span id=\"fn-{id}\"></span>", i + 1));
+                section.append(&defs[key]);
+                section.push(&format!(" {back}\n"));
             }
-            section.push_str(":::\n\n");
+            section.push(":::\n\n");
             let at = chapters
                 .get(chapter + 1)
                 .copied()
@@ -230,7 +290,7 @@ fn footnotes(prepared: &mut Prepared, mode: &str, warnings: &mut Vec<String>) {
             edits.push((at..at, section));
         }
     }
-    prepared.edit(edits);
+    prepared.edit_mapped(edits);
 }
 
 pub(crate) fn section(prepared: &mut Prepared, name: &str, content: &str) {
@@ -388,38 +448,44 @@ fn glossary(
     for depth in 0..64 {
         let mut edits = Vec::new();
         for (range, c) in prepared.spans(&GLOSS) {
-            let (display, key) = if c[2].is_empty() {
-                (None, &c[1])
+            let (key, display) = if c[2].is_empty() {
+                (&c[1], Some(c[0].as_str()))
             } else {
-                (None, &c[2])
+                (&c[2], None)
             };
-            let display = if c[2].is_empty() {
-                Some(c[0].as_str())
+            let mut html = Replacement::default();
+            let mut label = key.as_str();
+            let close = if let Some((term, _, count)) = entries.get_mut(key) {
+                label = term;
+                *count += 1;
+                let id = format!("glossref-{}-{count}", escape(key));
+                if display.unwrap_or(term).contains("<a ") {
+                    html.push(&format!("<span class=\"gloss-ref\" id=\"{id}\">"));
+                    "</span>"
+                } else {
+                    html.push(&format!(
+                        "<a class=\"gloss-ref\" id=\"{id}\" href=\"#gloss-{}\">",
+                        escape(key)
+                    ));
+                    "</a>"
+                }
             } else {
-                display
-            };
-            let Some((term, _, count)) = entries.get_mut(key) else {
                 warnings.push(format!("glossary key {key:?} has no entry"));
-                edits.push((range, display.unwrap_or(key).to_owned()));
-                continue;
+                ""
             };
-            *count += 1;
-            let display = display.unwrap_or(term);
-            let id = format!("glossref-{}-{count}", escape(key));
-            let html = if display.contains("<a ") {
-                format!("<span class=\"gloss-ref\" id=\"{id}\">{display}</span>")
+            if let Some(display) = display {
+                let start = range.start + 1;
+                html.copy(prepared, start..start + display.len());
             } else {
-                format!(
-                    "<a class=\"gloss-ref\" id=\"{id}\" href=\"#gloss-{}\">{display}</a>",
-                    escape(key)
-                )
-            };
+                html.push(label);
+            }
+            html.push(close);
             edits.push((range, html));
         }
         if edits.is_empty() {
             break;
         }
-        prepared.edit(edits);
+        prepared.edit_mapped(edits);
         if depth == 63 && !prepared.spans(&GLOSS).is_empty() {
             return Err("glossary markers exceed the nesting limit".into());
         }

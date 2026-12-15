@@ -225,7 +225,10 @@ div::before { content: '<img src="missing.png"><a id="fake-style" href="#fake">'
         assert_eq!(asset.path, base.join(&asset.url));
         let origin = asset.origin.unwrap();
         assert_eq!(origin.occurrence, 0);
-        assert_eq!(origin.first_line, line);
+        assert_eq!(
+            origin.first_line,
+            line + usize::from(asset.url == "x&y.png")
+        );
         assert_eq!(publication.input.sources[origin.occurrence].path, chapter);
     }
 
@@ -280,7 +283,7 @@ fn raw_html_block_closers_are_case_insensitive_and_preserve_source() {
         assert_eq!(heading.origin.as_ref().unwrap().first_line, heading_line);
         assert_eq!(
             publication.assets[0].origin.as_ref().unwrap().first_line,
-            heading_line - 4
+            heading_line - 2
         );
     }
 
@@ -356,5 +359,226 @@ fn raw_html_protects_literal_directives_at_component_boundaries() {
             source_line(source.find("# Following").unwrap()),
         );
     }
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn emits_authored_deck_contents() {
+    let path = std::env::temp_dir().join(format!("scriptorium-agenda-{}.md", std::process::id()));
+    for (toc, second, total) in [(true, false, 4), (true, true, 6), (false, false, 3)] {
+        let agenda = if toc {
+            "::: toc {title=Agenda}\n:::\n\n"
+        } else {
+            ""
+        };
+        let more = if second {
+            "\n# Closing remarks\n\n## Questions\n\nMore.\n"
+        } else {
+            ""
+        };
+        fs::write(&path, format!(
+            "---\ntitle: Workshop\ntheme: deck\n---\n\n{agenda}# Opening remarks\n\n## Exercise\n\nText.\n{more}"
+        )).unwrap();
+        let publication = compile(Input::load(&path).unwrap(), &Options::default()).unwrap();
+        let html = publication.html().unwrap();
+        let slides: Vec<_> = html.split("<div class=\"slide ").skip(1).collect();
+        assert_eq!(slides.len(), total);
+        assert!(slides[0].starts_with("title\""));
+        assert!(!slides[0].contains("slide-counter"));
+        for (index, slide) in slides.iter().enumerate().skip(1) {
+            assert!(slide.contains(&format!("class=\"slide-counter\">{} / {total}", index + 1)));
+        }
+        if toc {
+            assert!(slides[1].contains("class=\"toc-h\">Agenda"));
+            assert!(slides[1].contains("href=\"#opening-remarks\""));
+            assert!(slides[1].contains("data-ref=\"#opening-remarks\" data-slide>3</span>"));
+            assert!(slides[2].contains("id=\"opening-remarks\""));
+            assert!(!slides[1].contains("href=\"#exercise\""));
+            assert_eq!(
+                slides[1].matches("class=\"toc-entry ").count(),
+                if second { 2 } else { 1 }
+            );
+            if second {
+                assert!(slides[1].contains("data-ref=\"#closing-remarks\" data-slide>5</span>"));
+                assert!(slides[4].contains("id=\"closing-remarks\""));
+            }
+        } else {
+            assert!(!html.contains("class=\"toc-entry "));
+        }
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn indexes_asset_mentions_at_their_source_lines() {
+    let base =
+        std::env::temp_dir().join(format!("scriptorium-asset-origin-{}", std::process::id()));
+    fs::create_dir_all(base.join("chapters")).unwrap();
+    let chapter = base.join("chapters/lesson.md");
+    let manifest = base.join("scriptorium.yaml");
+    fs::write(&manifest, "files: [intro.md, chapters/lesson.md]\nglossary: {item: {term: Item, definition: A description}}\n").unwrap();
+    fs::write(base.join("intro.md"), "# Introduction\n").unwrap();
+    fs::write(base.join("present.png"), "").unwrap();
+    fs::write(base.join("chapters/absent.png"), "").unwrap();
+    let cases = [
+        (
+            "Text <script>\nconst value = '<img src=absent.png>';\n</script> and\n<img src=absent.png> here.",
+            8,
+        ),
+        ("[<img\nsrc=absent.png>]{~item}", 6),
+        ("<div>\nText\n<img src=\"absent.png\">\n</div>", 7),
+        ("Text\nmore text\n![Image](absent.png)", 7),
+        ("<img src=\"absent.png\">", 5),
+        (
+            "<div>\n<img src=\"present.png\">\nText\n<img src=\"absent.png\">\n</div>",
+            8,
+        ),
+        (
+            "<div>\nText\n<video poster=\"absent.png\"></video>\n</div>",
+            7,
+        ),
+        (
+            "<div>\nText\n<object data=\"absent.png\"></object>\n</div>",
+            7,
+        ),
+        ("::: panel\nText\n![Image](absent.png)\n:::", 7),
+        ("Text\nand <img src=\"absent.png\">", 6),
+        ("Text[^note].\n\n[^note]: ![Image](absent.png)", 7),
+    ];
+    let build = || compile(Input::load(&manifest).unwrap(), &Options::default());
+    for (body, line) in cases {
+        fs::write(&chapter, format!("---\ntitle: Lesson\n---\n\n{body}\n")).unwrap();
+        let expected = format!("{}:{line}: missing asset", chapter.display());
+        let error = build().unwrap_err().to_string();
+        assert!(error.starts_with(&expected), "{error}");
+        let selected = base.join("absent.png");
+        fs::write(&selected, "").unwrap();
+        let publication = build().unwrap();
+        let asset = publication
+            .assets
+            .iter()
+            .find(|asset| asset.path == selected)
+            .unwrap();
+        let origin = asset.origin.as_ref().unwrap();
+        assert_eq!(
+            (origin.occurrence, origin.first_line, origin.last_line),
+            (1, line, line)
+        );
+        fs::remove_file(selected).unwrap();
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn indexes_publication_order_and_cross_file_navigation() {
+    let base = std::env::temp_dir().join(format!("scriptorium-publication-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let manifest = base.join("scriptorium.yaml");
+    fs::write(&manifest, "theme: book\nfiles: [start.md, end.md]\nfootnotes: chapter\nbibliography: {body: Body reference, note: Note reference}\nglossary: {alloy: {term: Alloy, definition: A definition}}\n").unwrap();
+    let first = base.join("start.md");
+    let start = "# Start {#chap-start}\n\n## Method {#sec-start}\n\nSee @chap-end and @sec-end. Body [@body] [~alloy] with note[^key].\n";
+    fs::write(&first, start).unwrap();
+    fs::write(base.join("end.md"), "# End {#chap-end}\n\n## Method {#sec-end}\n\nSee @chap-start and @sec-start. Body [@body] [~alloy] with note[^key].\n\n[^key]: Note [@note] [~alloy].\n").unwrap();
+    let options = Options {
+        screen: true,
+        ..Options::default()
+    };
+    let build = || compile(Input::load(&manifest).unwrap(), &options).unwrap();
+    let check = |publication: &scriptorium_core::Publication| {
+        let html = publication.html().unwrap();
+        let ordered = [
+            "chap-start",
+            "sec-start",
+            "citeref-1-1",
+            "glossref-alloy-1",
+            "fnref-1-1",
+            "fn-1-1",
+            "citeref-2-1",
+            "glossref-alloy-2",
+            "chap-end",
+            "sec-end",
+            "citeref-1-2",
+            "glossref-alloy-3",
+            "fnref-2-1",
+            "fn-2-1",
+            "citeref-2-2",
+            "glossref-alloy-4",
+            "cite-1",
+            "cite-2",
+            "gloss-alloy",
+        ];
+        ordered
+            .iter()
+            .try_fold(0, |after, id| {
+                let at = html[after..].find(&format!("id=\"{id}\""))?;
+                Some(after + at)
+            })
+            .is_some()
+            && [
+                "chap-start",
+                "sec-start",
+                "chap-end",
+                "sec-end",
+                "fn-1-1",
+                "fn-2-1",
+                "fnref-1-1",
+                "fnref-2-1",
+                "cite-1",
+                "cite-2",
+                "citeref-2-2",
+                "gloss-alloy",
+                "glossref-alloy-4",
+            ]
+            .iter()
+            .all(|id| {
+                publication.anchors.contains_key(*id)
+                    && publication
+                        .references
+                        .iter()
+                        .any(|(_, target)| target == id)
+            })
+            && [
+                "href=\"#chap-end\">Chapter 2</a>",
+                "href=\"#chap-start\">Chapter 1</a>",
+                "href=\"#sec-end\">§2.1</a>",
+                "href=\"#sec-start\">§1.1</a>",
+            ]
+            .iter()
+            .all(|link| html.contains(link))
+    };
+    let publication = build();
+    assert!(
+        check(&publication),
+        "{}",
+        publication
+            .blocks
+            .iter()
+            .map(|b| b.html.as_str())
+            .collect::<String>()
+    );
+    assert_eq!(
+        publication
+            .units()
+            .iter()
+            .filter_map(|unit| unit.id.as_deref())
+            .collect::<Vec<_>>(),
+        ["chap-start", "chap-end"]
+    );
+    for (id, chapter) in [("sec-start", 1), ("sec-end", 2)] {
+        let target = &publication.targets[id];
+        assert_eq!(
+            (target.counters.chapter, target.counters.section),
+            (chapter, 1)
+        );
+    }
+    fs::write(&first, start.replace("@chap-end", "@chap-unknown")).unwrap();
+    let mutated = build();
+    assert!(!check(&mutated));
+    assert!(
+        mutated
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("unresolved reference @chap-unknown"))
+    );
     fs::remove_dir_all(base).unwrap();
 }

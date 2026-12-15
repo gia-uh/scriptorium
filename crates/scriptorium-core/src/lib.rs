@@ -174,7 +174,11 @@ pub fn compile(input: Input, options: &Options) -> Result<Publication> {
         &metadata,
         &mut warnings,
     );
-    let mut blocks = context.blocks(&prepared.text, 0, 0, false)?;
+    let (mut blocks, asset_origins): (Vec<_>, Vec<_>) = context
+        .blocks(&prepared.text, 0, 0, false)?
+        .into_iter()
+        .map(|rendered| (rendered.block, rendered.asset_origins))
+        .unzip();
     let code = context.code;
     media::link_audio(
         &mut blocks,
@@ -183,7 +187,7 @@ pub fn compile(input: Input, options: &Options) -> Result<Publication> {
             .and_then(Value::as_str)
             .unwrap_or(""),
     );
-    let (assets, anchors, references) = index(&input, &blocks)?;
+    let (assets, anchors, references) = index(&input, &blocks, &asset_origins)?;
     if options.screen {
         blocks
             .iter_mut()
@@ -220,7 +224,7 @@ fn values(value: &Value) -> Vec<&Value> {
 
 type Index = (Vec<Asset>, BTreeMap<String, usize>, Vec<(usize, String)>);
 
-fn index(input: &Input, blocks: &[Block]) -> Result<Index> {
+fn index(input: &Input, blocks: &[Block], origins: &[render::AssetOrigins]) -> Result<Index> {
     let mut assets = Vec::new();
     let mut seen = BTreeSet::new();
     let mut anchors = BTreeMap::new();
@@ -270,13 +274,12 @@ fn index(input: &Input, blocks: &[Block]) -> Result<Index> {
                         anchors.entry(value.to_owned()).or_insert(i);
                     }
                     b"href" if value.starts_with('#') => references.push((i, value[1..].into())),
-                    b"src"
-                        if matches!(name, b"img" | b"audio" | b"video" | b"source" | b"script") =>
-                    {
-                        asset(value, block.origin.clone())?
+                    key if html::asset_attribute(name, key) => {
+                        let origin = origins[i]
+                            .get(&(name.to_vec(), key.to_vec(), value.to_owned()))
+                            .or(block.origin.as_ref());
+                        asset(value, origin.cloned())?;
                     }
-                    b"poster" if name == b"video" => asset(value, block.origin.clone())?,
-                    b"data" if name == b"object" => asset(value, block.origin.clone())?,
                     _ => {}
                 }
             }
