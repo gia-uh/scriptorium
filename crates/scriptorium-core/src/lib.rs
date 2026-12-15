@@ -164,7 +164,8 @@ pub fn compile(input: Input, options: &Options) -> Result<Publication> {
         }
     }
     let prepared = prepare::prepare(&input, &theme, &metadata, options.screen, &mut warnings)?;
-    let parser = pulldown_cmark::Parser::new(&prepared.text);
+    let markdown = html::markdown_input(&prepared.text, pulldown_cmark::Options::empty());
+    let parser = pulldown_cmark::Parser::new(&markdown);
     let mut context = render::Compiler::new(
         &input,
         &prepared,

@@ -240,3 +240,61 @@ div::before { content: '<img src="missing.png"><a id="fake-style" href="#fake">'
     );
     fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn raw_html_block_closers_are_case_insensitive_and_preserve_source() {
+    let base = std::env::temp_dir().join(format!(
+        "scriptorium-core-html-close-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&base).unwrap();
+    let path = base.join("document.md");
+    fs::copy(fixture().join("images/x.png"), base.join("image.png")).unwrap();
+    let cases = [
+        ("SCRIPT", "SCRIPT", "const value = '</STYLE>';"),
+        ("script", "sCrIpT", "const value = '</SCRIPT-extra>';"),
+        ("SCRIPT", "script", "const value = '<img src=missing.png>';"),
+        ("style", "STYLE", "p::before { content: '</SCRIPT>'; }"),
+        ("textarea", "TextArea", "<img src=missing.png>"),
+        ("pre", "PRE", "literal text"),
+    ];
+    for (open, close, body) in cases {
+        let raw = format!("<{open}>\n{body}\n</{close}><img src=image.png id=real>");
+        let source = format!(
+            "::: toc\n:::\n\n```html\n</SCRIPT>\n```\n\n<!--\n<SCRIPT>\n</SCRIPT>\n# Hidden\n-->\n\n{raw}\n\n# Chapter\n\nA `</STYLE>` sample and [image](#real).\n"
+        );
+        fs::write(&path, &source).unwrap();
+        let publication = compile(Input::load(&path).unwrap(), &Options::default()).unwrap();
+        let html = publication.html().unwrap();
+        assert!(html.contains(&raw), "{close}");
+        assert_eq!(publication.code[0].source, "</SCRIPT>");
+        assert!(html.contains("<code>&lt;/STYLE&gt;</code>"));
+        assert!(!html.contains("Hidden"));
+        assert!(html.contains("<h1 id=\"chapter\">Chapter</h1>"), "{close}");
+        assert!(html.contains("href=\"#chapter\""), "{close}");
+        assert!(html.contains("href=\"#real\""), "{close}");
+        assert_eq!(publication.assets.len(), 1);
+        assert_eq!(publication.assets[0].path, base.join("image.png"));
+        let heading = &publication.blocks[publication.anchors["chapter"]];
+        let heading_line = source[..source.find("# Chapter").unwrap()].lines().count() + 1;
+        assert_eq!(heading.origin.as_ref().unwrap().first_line, heading_line);
+        assert_eq!(
+            publication.assets[0].origin.as_ref().unwrap().first_line,
+            heading_line - 4
+        );
+    }
+
+    fs::write(&path, "<script>\n</SCRIPT-extra>\n\n# Still raw\n").unwrap();
+    let publication = compile(Input::load(&path).unwrap(), &Options::default()).unwrap();
+    assert!(publication.anchors.is_empty());
+    assert!(publication.html().unwrap().contains("# Still raw"));
+
+    fs::write(
+        &path,
+        "<script>\n</SCRIPT><img src=missing.png>\n\n# Chapter\n",
+    )
+    .unwrap();
+    let error = compile(Input::load(&path).unwrap(), &Options::default()).unwrap_err();
+    assert!(error.to_string().contains("missing asset \"missing.png\""));
+    fs::remove_dir_all(base).unwrap();
+}

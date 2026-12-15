@@ -184,9 +184,15 @@ impl<'a> Compiler<'a> {
                             )
                         })
                     };
+                    let input = crate::html::markdown_input(markdown, options);
                     let parser =
-                        Parser::new_with_broken_link_callback(markdown, options, Some(callback));
-                    for (event, range) in parser.into_offset_iter() {
+                        Parser::new_with_broken_link_callback(&input, options, Some(callback));
+                    for (mut event, range) in parser.into_offset_iter() {
+                        if matches!(event, Event::Html(_))
+                            && input[range.clone()] != markdown[range.clone()]
+                        {
+                            event = Event::Html(markdown[range.clone()].into());
+                        }
                         if events.is_empty() {
                             start = range.start;
                         }

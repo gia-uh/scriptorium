@@ -1,4 +1,50 @@
 use html5gum::{DefaultEmitter, StartTag, Token, Tokenizer};
+use pulldown_cmark::{Event, Options, Parser, Tag};
+use regex::Regex;
+use std::{borrow::Cow, sync::LazyLock};
+
+static BLOCK_OPEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^<((?i-u:pre|style|script|textarea))[ \t\r\n\x0c>]").unwrap());
+static BLOCK_CLOSE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"</(?i-u:pre|style|script|textarea)>").unwrap());
+
+pub(crate) fn markdown_input(source: &str, options: Options) -> Cow<'_, str> {
+    let mixed_case = BLOCK_CLOSE
+        .find_iter(source)
+        .filter(|m| m.as_str().bytes().any(|b| b.is_ascii_uppercase()));
+    let mut probe = Cow::Borrowed(source);
+    for m in mixed_case {
+        probe
+            .to_mut()
+            .replace_range(m.range(), &m.as_str().to_ascii_lowercase());
+    }
+    if matches!(probe, Cow::Borrowed(_)) {
+        return probe;
+    }
+
+    // Pulldown recognizes these block openers regardless of case, but searches
+    // for a lowercase closer. Use its block boundaries to exclude closures in
+    // code, comments, other raw contexts, and inline HTML from the parse copy.
+    let mut input = Cow::Borrowed(source);
+    for (event, range) in Parser::new_ext(&probe, options).into_offset_iter() {
+        if !matches!(event, Event::Start(Tag::HtmlBlock)) {
+            continue;
+        }
+        let block = &probe[range.clone()];
+        let Some(open) = BLOCK_OPEN.captures(block) else {
+            continue;
+        };
+        let name = open[1].to_ascii_lowercase();
+        let close = format!("</{name}>");
+        if let Some(at) = block.find(&close) {
+            let span = range.start + at..range.start + at + close.len();
+            if source[span.clone()] != close {
+                input.to_mut().replace_range(span, &close);
+            }
+        }
+    }
+    input
+}
 
 pub(crate) fn tokens(html: &str) -> impl Iterator<Item = Token<usize>> + '_ {
     let mut emitter = DefaultEmitter::new_with_span();

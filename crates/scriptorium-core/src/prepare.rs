@@ -76,7 +76,9 @@ impl Prepared {
 }
 
 fn protected(text: &str) -> Vec<Range<usize>> {
-    let mut spans: Vec<_> = Parser::new_ext(text, Options::ENABLE_MATH)
+    let options = Options::ENABLE_MATH;
+    let input = crate::html::markdown_input(text, options);
+    let mut spans: Vec<_> = Parser::new_ext(&input, options)
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
             Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. })
