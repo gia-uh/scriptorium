@@ -11,6 +11,8 @@ import tempfile
 import zlib
 from xml.etree import ElementTree
 
+import pymupdf
+
 
 def png(pixel):
     def chunk(tag, data):
@@ -58,6 +60,44 @@ def inspect(pdf, text_color, geometry):
     assert count(text_color) > 10, "foreground color"
 
 
+def contents_link(document):
+    link, = [link for link in document[0].get_links()
+             if document.xref_get_key(link["xref"], "Contents")[1] == "Contents entry"]
+    return link
+
+
+def inspect_contents_destination(pdf):
+    with pymupdf.open(pdf) as document:
+        link = contents_link(document)
+        target = document.resolve_names()["target"]
+        assert link["page"] == target["page"], "Contents entry destination page"
+        assert abs(link["to"].x - target["to"][0]) < 0.02, "Contents entry destination x"
+        y = document[target["page"]].rect.height - target["to"][1]
+        assert abs(link["to"].y - y) < 0.02, "Contents entry destination y"
+
+
+def reject_redirected_contents(pdf, work):
+    for field in ("page", "x", "y"):
+        wrong = work / f"wrong-{field}.pdf"
+        with pymupdf.open(pdf) as document:
+            link = contents_link(document)
+            target = document.resolve_names()["target"]
+            page = 3 if field == "page" else target["page"]
+            x, y = target["to"]
+            x += 12 if field == "x" else 0
+            y -= 12 if field == "y" else 0
+            key = "Dest" if document.xref_get_key(link["xref"], "Dest")[0] != "null" else "A/D"
+            document.xref_set_key(link["xref"], key,
+                                  f"[{document.page_xref(page)} 0 R /XYZ {x} {y} null]")
+            document.save(wrong)
+        try:
+            inspect_contents_destination(wrong)
+        except AssertionError as error:
+            assert str(error) == f"Contents entry destination {field}", error
+        else:
+            raise AssertionError(f"Accepted wrong Contents entry destination {field}")
+
+
 def inspect_print_probe(pdf):
     layout = capture("pdftotext", "-layout", pdf, "-").decode()
     pages = [page for page in layout.split("\f") if page.strip()]
@@ -67,7 +107,7 @@ def inspect_print_probe(pdf):
     assert "Fixed slide position" in pages[1], layout
     assert all("Table header" in page for page in pages[2:]), layout
     assert all(layout.count(f"Row {row:02d}") == 1 for row in range(1, 10)), layout
-    assert '"target"' in capture("pdfinfo", "-dests", pdf).decode()
+    inspect_contents_destination(pdf)
     assert "https://example.com/" in capture("pdfinfo", "-url", pdf).decode()
 
     tree = ElementTree.fromstring(capture("pdftotext", "-bbox", pdf, "-"))
@@ -150,7 +190,9 @@ def main():
             path.unlink()
             assert not run(mode).exists()
             path.write_bytes(original)
-        inspect_print_probe(run("probe"))
+        probe = run("probe")
+        inspect_print_probe(probe)
+        reject_redirected_contents(probe, work)
     print("6 standalone consumer cases passed")
 
 
