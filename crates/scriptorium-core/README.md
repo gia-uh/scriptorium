@@ -53,3 +53,30 @@ Recreate the archive after changing a built-in resource.
 # Pack themes reproducibly from the repository root
 tar --sort=name --mtime=@0 --owner=0 --group=0 -czf crates/scriptorium-core/resources/themes.tar.gz -C themes .
 ```
+
+## Differential compiler regression
+
+The ordered-source fixture compares the complete ordered body event stream,
+including paragraph text, inline code and markup, heading IDs, TOC links and
+page-counter targets. It checks SVG glyph paths and their local targets
+separately because tagged displays use prepared geometry.
+
+At the pinned Python revision `62dd0e788cf2625c1c995dc0979b5f0cc644267e`,
+the figure-reference preprocessor rewrites the fixture's escaped
+`\@fig-literal` into a text fragment resembling an opening tag and a stray
+closing tag. The comparison corrects only that exact oracle fragment at the
+two source occurrences. The adjacent unescaped reference remains an anchor,
+and the inline code retains the literal spelling. The gate checks all
+surrounding text and tags.
+
+Pinned print HTML uses `methods` twice, including in its TOC, while pinned
+docs assigns the second chapter the public page slug `methods-2`. The gate
+asserts both pinned behaviors and expects native HTML to use `methods` and
+`methods-2` as distinct IDs, TOC destinations and page-counter targets. The
+authored `chap-start` ID is compared verbatim. The oracle expectation also
+includes the native no-wrap span for the fixture's inline formula and comma.
+
+The native-core CI job runs `tests/compare.py` against the real core example.
+It checks both document asset roots from an unrelated working directory and
+requires each independently mutated HTML output to fail for its intended
+reason.
