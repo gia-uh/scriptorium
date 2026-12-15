@@ -1,3 +1,4 @@
+use crate::html;
 use regex::Regex;
 use serde_yaml::Mapping;
 use std::{ops::Range, sync::LazyLock};
@@ -24,12 +25,21 @@ pub(crate) fn scan(text: &str) -> Vec<Node<'_>> {
     let mut end = 0;
     let mut code = None;
     let mut comment = false;
+    let mut raw_text = None;
     let mut stack = Vec::new();
     let mut component = None;
     for line in text.split_inclusive('\n') {
         let offset = end;
         end += line.len();
         let trimmed = line.trim();
+        // A raw HTML block owns whole lines through its matching closing tag.
+        // Leave those bytes in the Markdown slice, including any delimiters.
+        if let Some(name) = raw_text {
+            if html::raw_text_closes(line, name) {
+                raw_text = None;
+            }
+            continue;
+        }
         if comment {
             comment = !line.contains("-->");
             continue;
@@ -51,6 +61,12 @@ pub(crate) fn scan(text: &str) -> Vec<Node<'_>> {
         }
         if trimmed.starts_with("<!--") {
             comment = !line.contains("-->");
+            continue;
+        }
+        if let Some(name) = html::raw_text_open(line) {
+            if !html::raw_text_closes(line, name) {
+                raw_text = Some(name);
+            }
             continue;
         }
         let is_break = trimmed == r"\newpage";

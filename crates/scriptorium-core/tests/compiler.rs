@@ -298,3 +298,63 @@ fn raw_html_block_closers_are_case_insensitive_and_preserve_source() {
     assert!(error.to_string().contains("missing asset \"missing.png\""));
     fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn raw_html_protects_literal_directives_at_component_boundaries() {
+    let base = std::env::temp_dir().join(format!(
+        "scriptorium-core-raw-directives-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&base).unwrap();
+    let path = base.join("document.md");
+    let cases = [
+        ("script", "ScRiPt", "const value = `before", "after`;"),
+        ("style", "STYLE", "/* before", "after */"),
+        ("textarea", "TextArea", "before", "after"),
+        ("pre", "PRE", "before", "after"),
+    ];
+    for (open, close, before, after) in cases {
+        let raw = format!(
+            "<{open}>\n{before}\n</wrong>\n\n::: callout\nliteral\n:::\n\\newpage\n```\n{after}\n</{close}>\n"
+        );
+        let source = format!(
+            "::: toc\n:::\n\n{raw}::: callout\nOutside\n:::\n\\newpage\n:::: group\n::::: group\n{raw}:::::\n::: callout\nNested\n:::\n::::\n\n# Following\n\n[Jump](#following)\n"
+        );
+        fs::write(&path, &source).unwrap();
+        let publication = compile(Input::load(&path).unwrap(), &Options::default()).unwrap();
+        let html = publication.html().unwrap();
+        assert_eq!(html.matches(&raw).count(), 2, "{open}");
+        assert_eq!(html.matches("class=\"callout ").count(), 2, "{open}");
+        assert!(html.contains(">Outside</div>") && html.contains(">Nested</div>"));
+        assert_eq!(html.matches("class=\"pagebreak\"").count(), 1, "{open}");
+        assert!(publication.code.is_empty(), "{open}");
+        assert!(html.contains("<h1 id=\"following\">Following</h1>"));
+        assert_eq!(html.matches("href=\"#following\"").count(), 2);
+        let source_line = |offset| {
+            source.as_bytes()[..offset]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+                + 1
+        };
+        let origins: Vec<_> = publication
+            .blocks
+            .iter()
+            .filter(|block| block.html.contains(&raw))
+            .map(|block| block.origin.as_ref().unwrap())
+            .collect();
+        assert_eq!(origins.len(), 2, "{open}");
+        for (origin, (offset, _)) in origins.into_iter().zip(source.match_indices(&raw)) {
+            assert_eq!(publication.input.sources[origin.occurrence].path, path);
+            assert_eq!(origin.occurrence, 0);
+            assert_eq!(origin.first_line, source_line(offset));
+            assert_eq!(origin.last_line, source_line(offset + raw.len() - 1));
+        }
+        let heading = &publication.blocks[publication.anchors["following"]];
+        assert_eq!(
+            heading.origin.as_ref().unwrap().first_line,
+            source_line(source.find("# Following").unwrap()),
+        );
+    }
+    fs::remove_dir_all(base).unwrap();
+}

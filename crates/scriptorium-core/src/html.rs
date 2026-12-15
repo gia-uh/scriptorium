@@ -8,6 +8,23 @@ static BLOCK_OPEN: LazyLock<Regex> =
 static BLOCK_CLOSE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"</(?i-u:pre|style|script|textarea)>").unwrap());
 
+pub(crate) fn raw_text_open(line: &str) -> Option<&str> {
+    let unindented = line.trim_start_matches(' ');
+    if line.len() - unindented.len() > 3 {
+        return None;
+    }
+    BLOCK_OPEN
+        .captures(unindented)?
+        .get(1)
+        .map(|name| name.as_str())
+}
+
+pub(crate) fn raw_text_closes(line: &str, name: &str) -> bool {
+    BLOCK_CLOSE
+        .find_iter(line)
+        .any(|tag| tag.as_str()[2..tag.len() - 1].eq_ignore_ascii_case(name))
+}
+
 pub(crate) fn markdown_input(source: &str, options: Options) -> Cow<'_, str> {
     let mixed_case = BLOCK_CLOSE
         .find_iter(source)
