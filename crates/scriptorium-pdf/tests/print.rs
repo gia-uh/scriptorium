@@ -325,7 +325,7 @@ fn prepared_listings_keep_raw_order_across_page_breaks() {
                 assert_eq!(pages.len(), 1, "{text}");
             }
             let actual: Vec<_> = text
-                .lines()
+                .split(['\n', '\x0c'])
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
                 .collect();
