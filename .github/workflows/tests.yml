@@ -35,3 +35,24 @@ jobs:
         with: { python-version: '3.12' }
       - run: python3 -m pip install pymupdf==1.26.5
       - run: python3 examples/pdf-consumer/check.py
+  native-core:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: astral-sh/setup-uv@v5
+        with: { python-version: "3.12" }
+      - run: cargo test --locked -p scriptorium-core
+      - run: cargo build --locked -p scriptorium-core --example compile
+      - name: Compare with the isolated Python oracle
+        run: |
+          set -o pipefail
+          mkdir "$RUNNER_TEMP/oracle"
+          git archive 62dd0e788cf2625c1c995dc0979b5f0cc644267e | tar -x -C "$RUNNER_TEMP/oracle"
+          uv sync --locked --project "$RUNNER_TEMP/oracle"
+          python crates/scriptorium-core/tests/compare.py \
+            --oracle "$RUNNER_TEMP/oracle" \
+            --candidate target/debug/examples/compile \
+            --output "$RUNNER_TEMP/compiler-comparison"

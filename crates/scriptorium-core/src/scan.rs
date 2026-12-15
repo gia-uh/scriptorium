@@ -1,0 +1,208 @@
+use regex::Regex;
+use serde_yaml::Mapping;
+use std::{ops::Range, sync::LazyLock};
+
+pub(crate) enum Kind<'a> {
+    Markdown(&'a str),
+    Break,
+    Component(&'a str, &'a str, usize),
+}
+
+pub(crate) struct Node<'a> {
+    pub kind: Kind<'a>,
+    pub range: Range<usize>,
+}
+
+fn delimiter(line: &str, ch: u8) -> Option<(usize, &str)> {
+    let count = line.bytes().take_while(|&b| b == ch).count();
+    (count >= 3).then(|| (count, line[count..].trim()))
+}
+
+pub(crate) fn scan(text: &str) -> Vec<Node<'_>> {
+    let mut nodes = Vec::new();
+    let mut start = 0;
+    let mut end = 0;
+    let mut code = None;
+    let mut comment = false;
+    let mut stack = Vec::new();
+    let mut component = None;
+    for line in text.split_inclusive('\n') {
+        let offset = end;
+        end += line.len();
+        let trimmed = line.trim();
+        if comment {
+            comment = !line.contains("-->");
+            continue;
+        }
+        let fence = [96, b'~']
+            .into_iter()
+            .find_map(|ch| delimiter(line.trim_start(), ch).map(|(n, tail)| (ch, n, tail)));
+        if let Some((ch, n)) = code {
+            if let Some((end_ch, end_n, "")) = fence {
+                if ch == end_ch && end_n >= n {
+                    code = None;
+                }
+            }
+            continue;
+        }
+        if let Some((ch, n, _)) = fence {
+            code = Some((ch, n));
+            continue;
+        }
+        if trimmed.starts_with("<!--") {
+            comment = !line.contains("-->");
+            continue;
+        }
+        let is_break = trimmed == r"\newpage";
+        let fence = delimiter(line, b':');
+        if stack.is_empty() && (is_break || fence.is_some_and(|(_, info)| !info.is_empty())) {
+            if start < offset {
+                nodes.push(Node {
+                    kind: Kind::Markdown(&text[start..offset]),
+                    range: start..offset,
+                });
+            }
+            if is_break || fence.is_some_and(|(_, info)| info == "newpage") {
+                start = end;
+                nodes.push(Node {
+                    kind: Kind::Break,
+                    range: offset..start,
+                });
+                continue;
+            }
+            let (n, info) = fence.unwrap();
+            stack.push(n);
+            component = Some((offset, info, end));
+            continue;
+        }
+        if let Some((n, info)) = fence {
+            if !stack.is_empty() {
+                if !info.is_empty() {
+                    stack.push(n);
+                } else if n >= *stack.last().unwrap() {
+                    stack.pop();
+                    if stack.is_empty() {
+                        let (open, info, body) = component.take().unwrap();
+                        start = end;
+                        nodes.push(Node {
+                            kind: Kind::Component(info, &text[body..offset], body),
+                            range: open..start,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if let Some((open, info, body)) = component {
+        nodes.push(Node {
+            kind: Kind::Component(info, &text[body..], body),
+            range: open..text.len(),
+        });
+    } else if start < text.len() {
+        nodes.push(Node {
+            kind: Kind::Markdown(&text[start..]),
+            range: start..text.len(),
+        });
+    }
+    nodes
+}
+
+static ATTR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([#.][\w:-]+)|([\w-]+)=(?:"([^"]*)"|'([^']*)'|([^\s}]+))"#).unwrap()
+});
+
+pub(crate) fn attributes(info: &str) -> (&str, Vec<String>, Mapping) {
+    let (main, tail) = info.split_once('{').unwrap_or((info, ""));
+    let mut words = main.split_whitespace();
+    let name = words.next().unwrap_or("");
+    let mut mods: Vec<_> = words.map(str::to_owned).collect();
+    let mut attrs = Mapping::new();
+    for c in ATTR.captures_iter(tail) {
+        if let Some(value) = c.get(1) {
+            let value = value.as_str();
+            if let Some(id) = value.strip_prefix('#') {
+                attrs.insert("id".into(), id.into());
+            } else {
+                mods.push(value[1..].into());
+            }
+        } else {
+            let value = c.iter().skip(3).flatten().next().unwrap().as_str();
+            attrs.insert(c[2].into(), value.into());
+        }
+    }
+    (name, mods, attrs)
+}
+
+#[derive(Debug)]
+pub struct Code {
+    pub source: String,
+    pub language: String,
+    pub run: bool,
+    pub continuation: bool,
+    pub echo: bool,
+    pub export: Option<String>,
+    pub fragment: Option<String>,
+    pub output: String,
+    pub caption: Option<String>,
+    pub id: Option<String>,
+    pub title: Option<String>,
+    pub origin: Option<crate::Origin>,
+}
+
+impl Code {
+    pub(crate) fn parse(
+        info: &str,
+        source: String,
+        origin: Option<crate::Origin>,
+        stem: &str,
+    ) -> Self {
+        let info = info.trim();
+        let quarto = info.starts_with('{');
+        let normalized;
+        let info = if quarto {
+            let inner = info.trim_start_matches('{').trim_end_matches('}');
+            let (lang, rest) = inner.split_once(char::is_whitespace).unwrap_or((inner, ""));
+            normalized = format!("{lang} {{{rest}}}");
+            &normalized
+        } else {
+            info
+        };
+        let (lang, _, attrs) = attributes(info);
+        let tail = info
+            .split_once('{')
+            .map_or("", |(_, tail)| tail.trim_end_matches('}'));
+        let flags = ATTR.replace_all(tail, "");
+        let flag = |name| flags.split_whitespace().any(|flag| flag == name);
+        let attr = |name| {
+            attrs
+                .get(name)
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+        };
+        let export = attr("export").or_else(|| {
+            flag("export").then(|| {
+                let ext = match lang {
+                    "py" | "python" => "py",
+                    "bash" | "sh" => "sh",
+                    "node" | "js" => "js",
+                    _ => "txt",
+                };
+                format!("{stem}.{ext}")
+            })
+        });
+        Self {
+            source,
+            language: lang.into(),
+            run: quarto || flag("run"),
+            continuation: flag("continue"),
+            echo: attr("echo").as_deref() != Some("false"),
+            export,
+            fragment: attr("name"),
+            output: attr("output").unwrap_or_else(|| if quarto { "code" } else { "asis" }.into()),
+            caption: attr("caption"),
+            id: attr("id"),
+            title: attr("title"),
+            origin,
+        }
+    }
+}

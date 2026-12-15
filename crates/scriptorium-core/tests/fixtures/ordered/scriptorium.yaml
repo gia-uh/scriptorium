@@ -1,0 +1,8 @@
+theme: ./local
+vars:
+  title: Ordered Sources
+  sample: Shared value
+  references-label: References
+bibliography:
+  sample: A synthetic reference.
+files: [intro.md, chapters/example.md, chapters/example.md]
