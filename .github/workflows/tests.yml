@@ -46,6 +46,8 @@ jobs:
         with: { python-version: "3.12" }
       - run: cargo test --locked -p scriptorium-core
       - run: cargo build --locked -p scriptorium-core --example compile
+      - run: cargo build --locked -p scriptorium
+      - run: python crates/scriptorium/tests/cli.py target/debug/scriptorium
       - name: Compare with the isolated Python oracle
         run: |
           set -o pipefail

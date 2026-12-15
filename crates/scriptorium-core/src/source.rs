@@ -28,6 +28,7 @@ pub struct Origin {
 
 #[derive(Debug)]
 pub struct Input {
+    pub path: PathBuf,
     pub asset_base: PathBuf,
     pub sources: Vec<Source>,
     pub markdown: String,
@@ -106,10 +107,12 @@ fn append(markdown: &mut String, text: &str, first_line: usize, vars: &Mapping) 
 
 impl Input {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let path = resolve(path.as_ref())?;
+        let declared = std::path::absolute(path.as_ref())?;
+        let path = resolve(&declared)?;
         let asset_base = path.parent().ok_or("input has no parent")?.to_owned();
         let text = read(&path)?;
         let mut input = Self {
+            path: declared.clone(),
             asset_base,
             sources: Vec::new(),
             markdown: String::new(),
@@ -120,7 +123,7 @@ impl Input {
             theme: "report".into(),
         };
         if matches!(
-            path.extension().and_then(|v| v.to_str()),
+            declared.extension().and_then(|v| v.to_str()),
             Some("yaml" | "yml")
         ) {
             let spec = yaml(&text)?;
@@ -162,11 +165,10 @@ impl Input {
             }
             if let Some(files) = spec.get("files") {
                 for file in files.as_sequence().ok_or("files must be a sequence")? {
-                    let source = resolve(
-                        &input
-                            .asset_base
-                            .join(file.as_str().ok_or("file must be a path")?),
-                    )?;
+                    let declared = input
+                        .asset_base
+                        .join(file.as_str().ok_or("file must be a path")?);
+                    let source = resolve(&declared)?;
                     let content = read(&source)?;
                     let (_, body, first) = frontmatter(&content);
                     let leading = body.len() - body.trim_start().len();
@@ -174,7 +176,7 @@ impl Input {
                     if !input.sources.is_empty() {
                         input.markdown.push_str("\n\n\\newpage\n\n");
                     }
-                    input.push(source, body.trim(), line);
+                    input.push(declared, source, body.trim(), line);
                 }
             }
         } else {
@@ -183,16 +185,16 @@ impl Input {
             if let Some(theme) = input.metadata.get("theme") {
                 input.theme = scalar(theme);
             }
-            input.push(path, body, line);
+            input.push(declared, path, body, line);
         }
         Ok(input)
     }
 
-    fn push(&mut self, path: PathBuf, body: &str, line: usize) {
+    fn push(&mut self, path: PathBuf, resolved: PathBuf, body: &str, line: usize) {
         let start = self.markdown.len();
         let lines = append(&mut self.markdown, body, line, &self.variables);
         self.sources.push(Source {
-            directory: path.parent().unwrap().to_owned(),
+            directory: resolved.parent().unwrap().to_owned(),
             path,
             occurrence: self.sources.len(),
             assembled: start..self.markdown.len(),
@@ -237,6 +239,15 @@ fn validate_outputs(outputs: &mut Mapping) -> Result<()> {
         let format = output.get("format").and_then(Value::as_str).unwrap_or("");
         let keys = match format {
             "pdf" => "format file page vars",
+            "tangle" => {
+                if output.get("checkpoints").is_some_and(|v| !v.is_bool()) {
+                    return Err(format!("outputs.{name}.checkpoints: expected a boolean").into());
+                }
+                if output.get("dir").is_some_and(|v| !v.is_string()) {
+                    return Err(format!("outputs.{name}.dir: expected a path").into());
+                }
+                "format dir checkpoints"
+            }
             "html" => {
                 "format dir vars cover image-max-width image-quality offline-images offline-media js css"
             }

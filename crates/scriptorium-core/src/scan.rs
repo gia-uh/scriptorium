@@ -19,6 +19,33 @@ fn delimiter(line: &str, ch: u8) -> Option<(usize, &str)> {
     (count >= 3).then(|| (count, line[count..].trim()))
 }
 
+pub(crate) fn opens_comment(line: &str) -> bool {
+    let Some(first) = line.find("<!--") else {
+        return false;
+    };
+    let code: Vec<_> = if line[..first].contains('`') {
+        pulldown_cmark::Parser::new(line)
+            .into_offset_iter()
+            .filter_map(|(event, range)| {
+                matches!(event, pulldown_cmark::Event::Code(_)).then_some(range)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut closed = 0;
+    for (at, _) in line.match_indices("<!--") {
+        if at < closed || code.iter().any(|span| span.contains(&at)) {
+            continue;
+        }
+        let Some(end) = line[at + 4..].find("-->") else {
+            return true;
+        };
+        closed = at + 7 + end;
+    }
+    false
+}
+
 pub(crate) fn scan(text: &str) -> Vec<Node<'_>> {
     let mut nodes = Vec::new();
     let mut start = 0;
@@ -59,8 +86,8 @@ pub(crate) fn scan(text: &str) -> Vec<Node<'_>> {
             code = Some((ch, n));
             continue;
         }
-        if trimmed.starts_with("<!--") {
-            comment = !line.contains("-->");
+        if opens_comment(line) {
+            comment = true;
             continue;
         }
         if let Some(name) = html::raw_text_open(line) {
@@ -158,6 +185,7 @@ pub struct Code {
     pub echo: bool,
     pub export: Option<String>,
     pub fragment: Option<String>,
+    pub append: Option<String>,
     pub output: String,
     pub caption: Option<String>,
     pub id: Option<String>,
@@ -214,6 +242,7 @@ impl Code {
             echo: attr("echo").as_deref() != Some("false"),
             export,
             fragment: attr("name"),
+            append: attr("append"),
             output: attr("output").unwrap_or_else(|| if quarto { "code" } else { "asis" }.into()),
             caption: attr("caption"),
             id: attr("id"),

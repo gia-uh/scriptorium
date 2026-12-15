@@ -22,6 +22,11 @@ static PERCENT: LazyLock<Regex> =
 static INLINE_ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\{([^{}\n]*)\}").unwrap());
 static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 
+const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_MATH)
+    .union(Options::ENABLE_HEADING_ATTRIBUTES)
+    .union(Options::ENABLE_STRIKETHROUGH);
+
 pub(crate) type AssetOrigins = BTreeMap<(Vec<u8>, Vec<u8>, String), Origin>;
 
 #[derive(Default)]
@@ -72,6 +77,8 @@ pub(crate) struct Compiler<'a> {
     ids: BTreeSet<String>,
     cursors: BTreeMap<String, usize>,
     pub code: Vec<Code>,
+    execution: Option<crate::execute::Session>,
+    output: Option<RenderedBlock>,
 }
 
 impl<'a> Compiler<'a> {
@@ -82,6 +89,7 @@ impl<'a> Compiler<'a> {
         theme: &'a Theme,
         meta: &'a Mapping,
         warnings: &'a mut Vec<String>,
+        execution: Option<crate::execute::Session>,
     ) -> Self {
         Self {
             input,
@@ -96,6 +104,8 @@ impl<'a> Compiler<'a> {
             ids: BTreeSet::new(),
             cursors: BTreeMap::new(),
             code: Vec::new(),
+            execution,
+            output: None,
         }
     }
 
@@ -106,10 +116,6 @@ impl<'a> Compiler<'a> {
         level_offset: u8,
         scoped: bool,
     ) -> Result<Vec<RenderedBlock>> {
-        let options = Options::ENABLE_TABLES
-            | Options::ENABLE_MATH
-            | Options::ENABLE_HEADING_ATTRIBUTES
-            | Options::ENABLE_STRIKETHROUGH;
         let mut blocks = Vec::new();
         for node in scan::scan(text) {
             let origin = self.prepared.origin(
@@ -117,16 +123,24 @@ impl<'a> Compiler<'a> {
                 offset + node.range.start..offset + node.range.end,
             );
             match node.kind {
-                scan::Kind::Break => blocks.push(
-                    Block {
-                        page_break: true,
-                        origin,
-                        ..Block::default()
+                scan::Kind::Break => {
+                    if let Some(execution) = &mut self.execution {
+                        execution.reset();
                     }
-                    .into(),
-                ),
+                    blocks.push(
+                        Block {
+                            page_break: true,
+                            origin,
+                            ..Block::default()
+                        }
+                        .into(),
+                    );
+                }
                 scan::Kind::Component(info, content, start) => {
                     let (name, mods, attrs) = scan::attributes(info);
+                    if name == "checkpoint" {
+                        continue;
+                    }
                     if name == "toc" {
                         blocks.push(
                             Block {
@@ -237,9 +251,12 @@ impl<'a> Compiler<'a> {
                             )
                         })
                     };
-                    let input = crate::html::markdown_input(markdown, options);
-                    let parser =
-                        Parser::new_with_broken_link_callback(&input, options, Some(callback));
+                    let input = crate::html::markdown_input(markdown, MARKDOWN_OPTIONS);
+                    let parser = Parser::new_with_broken_link_callback(
+                        &input,
+                        MARKDOWN_OPTIONS,
+                        Some(callback),
+                    );
                     for (mut event, range) in parser.into_offset_iter() {
                         if matches!(event, Event::Html(_))
                             && input[range.clone()] != markdown[range.clone()]
@@ -267,6 +284,7 @@ impl<'a> Compiler<'a> {
                             )? {
                                 blocks.push(block);
                             }
+                            blocks.extend(self.output.take());
                             events.clear();
                         }
                     }
@@ -307,17 +325,22 @@ impl<'a> Compiler<'a> {
                     })
                     .collect::<String>();
                 let source = source.strip_suffix('\n').unwrap_or(&source).to_owned();
-                let stem = self
-                    .meta
-                    .get("stem")
-                    .and_then(Value::as_str)
+                let stem = block
+                    .origin
+                    .as_ref()
+                    .and_then(|origin| self.input.sources[origin.occurrence].path.file_stem())
+                    .and_then(|stem| stem.to_str())
                     .unwrap_or("doc");
                 let code = Code::parse(info, source, block.origin.clone(), stem);
                 let mut label = String::new();
                 if let Some(target) = &code.export {
                     let cursor = self.cursors.entry(target.clone()).or_default();
                     let start = *cursor + 1;
-                    *cursor += code.source.lines().count();
+                    *cursor += if code.source.is_empty() {
+                        0
+                    } else {
+                        code.source.split('\n').count()
+                    };
                     label = format!(
                         "<span class=\"code-file\">{} · L{start}–{cursor}</span>",
                         escape(target)
@@ -346,6 +369,36 @@ impl<'a> Compiler<'a> {
                     block.html = format!(
                         "<div class=\"codeblock\"{lang}>{label}<span class=\"code-src\"><pre class=\"hl\"><code>{html}</code></pre></span></div>"
                     );
+                }
+                if code.run {
+                    if let Some(execution) = &mut self.execution {
+                        let output = execution.run(&code, self.input, self.warnings)?;
+                        if !output.is_empty() {
+                            let parsed = crate::html::markdown_input(&output, MARKDOWN_OPTIONS);
+                            let events = Parser::new_ext(&parsed, MARKDOWN_OPTIONS)
+                                .into_offset_iter()
+                                .map(|(event, range)| {
+                                    if matches!(event, Event::Html(_))
+                                        && parsed[range.clone()] != output[range.clone()]
+                                    {
+                                        (Event::Html(output[range.clone()].into()), range)
+                                    } else {
+                                        (event, range)
+                                    }
+                                })
+                                .collect::<Vec<_>>();
+                            let html =
+                                self.fragment(&events, &output, None, &mut AssetOrigins::new())?;
+                            self.output = Some(
+                                Block {
+                                    html,
+                                    origin: block.origin.clone(),
+                                    ..Block::default()
+                                }
+                                .into(),
+                            );
+                        }
+                    }
                 }
                 block.code = Some(self.code.len());
                 self.code.push(code);
@@ -381,8 +434,12 @@ impl<'a> Compiler<'a> {
                 if scoped {
                     classes.push("unlisted".into());
                 }
-                let inner =
-                    self.fragment(&events[1..events.len() - 1], text, base, &mut asset_origins)?;
+                let inner = self.fragment(
+                    &events[1..events.len() - 1],
+                    text,
+                    Some(base),
+                    &mut asset_origins,
+                )?;
                 let attrs = if classes.is_empty() {
                     String::new()
                 } else {
@@ -424,9 +481,9 @@ impl<'a> Compiler<'a> {
                     |_, at| base + span.start + at,
                     &mut asset_origins,
                 );
-                block.html = self.fragment(events, text, base, &mut AssetOrigins::new())?;
+                block.html = self.fragment(events, text, Some(base), &mut AssetOrigins::new())?;
             } else {
-                block.html = self.fragment(events, text, base, &mut asset_origins)?;
+                block.html = self.fragment(events, text, Some(base), &mut asset_origins)?;
             }
         }
         if block.html.trim().is_empty() {
@@ -467,7 +524,7 @@ impl<'a> Compiler<'a> {
         &mut self,
         events: &[(Event<'_>, Range<usize>)],
         text: &str,
-        base: usize,
+        base: Option<usize>,
         origins: &mut AssetOrigins,
     ) -> Result<String> {
         let mut output = Vec::new();
@@ -592,7 +649,9 @@ impl<'a> Compiler<'a> {
                         };
                         format!("<img src=\"{source}\" alt=\"{alt}\"{title}{attrs} />")
                     };
-                    markup.push(&rendered, base + range.start, false);
+                    if let Some(base) = base {
+                        markup.push(&rendered, base + range.start, false);
+                    }
                     output.push(Event::Html(rendered.into()));
                     if !remaining.is_empty() {
                         output.push(Event::Text(remaining.to_owned().into()));
@@ -654,7 +713,9 @@ impl<'a> Compiler<'a> {
                     output.push(Event::Html(svg.into()));
                 }
                 Event::InlineHtml(raw) => {
-                    markup.push(raw, base + range.start, true);
+                    if let Some(base) = base {
+                        markup.push(raw, base + range.start, true);
+                    }
                     output.push(event.clone().into_static());
                 }
                 Event::Text(value) if link_depth == 0 && &text[range.clone()] == value.as_ref() => {

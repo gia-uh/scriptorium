@@ -1,15 +1,19 @@
 //! Native, renderer-independent compilation of Scriptorium sources.
+mod execute;
 mod html;
 mod math;
 mod media;
 mod prepare;
 mod publication;
 mod render;
+mod salt;
 mod scan;
 mod source;
+pub mod tangle;
 mod theme;
 mod timeline;
 
+pub use execute::Execution;
 pub use publication::{Counters, Target, Unit};
 pub use scan::Code;
 pub use source::{Input, Origin, Source};
@@ -103,6 +107,18 @@ impl Publication {
 
 /// Compile a loaded document without executing code or invoking a PDF engine.
 pub fn compile(input: Input, options: &Options) -> Result<Publication> {
+    compile_with_execution(input, options, None)
+}
+
+/// Compile a publication with optional live or frozen cell evaluation.
+pub fn compile_with_execution(
+    input: Input,
+    options: &Options,
+    mode: Option<Execution>,
+) -> Result<Publication> {
+    let execution = mode
+        .map(|mode| execute::Session::new(&input, mode))
+        .transpose()?;
     let mut theme = Theme::load(
         options.theme.as_deref().unwrap_or(&input.theme),
         &input.asset_base,
@@ -173,6 +189,7 @@ pub fn compile(input: Input, options: &Options) -> Result<Publication> {
         &theme,
         &metadata,
         &mut warnings,
+        execution,
     );
     let (mut blocks, asset_origins): (Vec<_>, Vec<_>) = context
         .blocks(&prepared.text, 0, 0, false)?
