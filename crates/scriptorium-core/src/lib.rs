@@ -1,4 +1,5 @@
 //! Native, renderer-independent compilation of Scriptorium sources.
+mod html;
 mod math;
 mod media;
 mod prepare;
@@ -14,12 +15,10 @@ pub use scan::Code;
 pub use source::{Input, Origin, Source};
 pub use theme::{Theme, template};
 
-use regex::Regex;
 use serde_yaml::{Mapping, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::LazyLock,
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -218,14 +217,6 @@ fn values(value: &Value) -> Vec<&Value> {
     }
 }
 
-static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<!--.*?-->|<([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>"#).unwrap()
-});
-static HTML_ATTR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\s(id|src|href|poster|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
-        .unwrap()
-});
-
 type Index = (Vec<Asset>, BTreeMap<String, usize>, Vec<(usize, String)>);
 
 fn index(input: &Input, blocks: &[Block]) -> Result<Index> {
@@ -267,37 +258,24 @@ fn index(input: &Input, blocks: &[Block]) -> Result<Index> {
         Ok(())
     };
     for (i, block) in blocks.iter().enumerate() {
-        for tag in HTML_TAG.captures_iter(&block.html) {
-            let Some(name) = tag.get(1) else {
-                continue;
-            };
-            let name = name.as_str().to_ascii_lowercase();
-            for c in HTML_ATTR.captures_iter(tag.get(0).unwrap().as_str()) {
-                let value = c
-                    .iter()
-                    .skip(2)
-                    .flatten()
-                    .next()
-                    .unwrap()
-                    .as_str()
-                    .replace("&amp;", "&")
-                    .replace("&quot;", "\"")
-                    .replace("&#x27;", "'");
-                match c[1].to_ascii_lowercase().as_str() {
-                    "id" => {
-                        anchors.entry(value).or_insert(i);
+        for tag in html::start_tags(&block.html) {
+            let name = tag.name.as_slice();
+            let mut attributes: Vec<_> = tag.attributes.iter().collect();
+            attributes.sort_unstable_by_key(|(_, value)| value.span.start);
+            for (key, value) in attributes {
+                let value = html::text(value);
+                match key.as_slice() {
+                    b"id" => {
+                        anchors.entry(value.to_owned()).or_insert(i);
                     }
-                    "href" if value.starts_with('#') => references.push((i, value[1..].into())),
-                    "src"
-                        if matches!(
-                            name.as_str(),
-                            "img" | "audio" | "video" | "source" | "script"
-                        ) =>
+                    b"href" if value.starts_with('#') => references.push((i, value[1..].into())),
+                    b"src"
+                        if matches!(name, b"img" | b"audio" | b"video" | b"source" | b"script") =>
                     {
-                        asset(&value, block.origin.clone())?
+                        asset(value, block.origin.clone())?
                     }
-                    "poster" if name == "video" => asset(&value, block.origin.clone())?,
-                    "data" if name == "object" => asset(&value, block.origin.clone())?,
+                    b"poster" if name == b"video" => asset(value, block.origin.clone())?,
+                    b"data" if name == b"object" => asset(value, block.origin.clone())?,
                     _ => {}
                 }
             }

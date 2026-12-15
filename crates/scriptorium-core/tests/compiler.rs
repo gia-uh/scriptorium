@@ -139,3 +139,104 @@ fn emits_fixed_deck_groups() {
     assert!(html.contains("class=\"slide statement\""));
     assert!(html.contains("class=\"slide-counter\">4 / 5"));
 }
+
+#[test]
+fn indexes_html_elements_without_indexing_markup_in_text_or_attributes() {
+    let base = std::env::temp_dir().join(format!("scriptorium-core-html-{}", std::process::id()));
+    fs::create_dir_all(base.join("chapters")).unwrap();
+    let chapter = base.join("chapters/content.md");
+    let manifest = base.join("scriptorium.yaml");
+    fs::write(&manifest, "files: [chapters/content.md]\n").unwrap();
+    let build = |path: &std::path::Path| {
+        compile(
+            Input::load(path).unwrap(),
+            &Options {
+                screen: true,
+                ..Options::default()
+            },
+        )
+    };
+    let inert = [
+        r##"<script>
+const example = '<img src="missing.png"><h1 id="fake-script">Example</h1><a class="ref-chap" href="#real"></a>';
+const player = '<audio src="fake.mp3"></audio>';
+const comment = '<!-- keep this literal -->';
+</script>"##,
+        r##"<script>
+const example = "<img src=\"missing.png\">";
+</script>"##,
+        r##"<style>
+div::before { content: '<img src="missing.png"><a id="fake-style" href="#fake">'; }
+</style>"##,
+        r##"<textarea>
+<img src="missing.png"><a id="fake-textarea" href="#fake">
+</textarea>"##,
+        r##"<img alt='test src="missing.png" id="fake-alt" href="#fake"' src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">"##,
+    ];
+    for case in inert {
+        fs::write(&chapter, format!("{case}\n")).unwrap();
+        let publication = build(&chapter).unwrap();
+        assert!(publication.html().unwrap().contains(case), "{case}");
+        assert!(publication.assets.is_empty(), "{case}");
+        assert!(publication.anchors.is_empty(), "{case}");
+        assert!(publication.targets.is_empty(), "{case}");
+        assert!(publication.references.is_empty(), "{case}");
+        assert!(publication.warnings.is_empty(), "{case}");
+    }
+
+    fs::write(base.join("demo.js"), "// Local script\n").unwrap();
+    fs::copy(fixture().join("images/x.png"), base.join("x&y.png")).unwrap();
+    let following = r##"<SCRIPT SRC=demo.js>
+</SCRIPT><IMG alt='a > b' src="x&#38;y.png" src=missing.png id=real><a href="#real">Image</a><h1 id=chapter>Chapter</h1>"##;
+    let source = format!(
+        "{}\n\n```html\n<img src=\"missing.png\" id=\"fake-fence\">\n```\n\n<!-- <img src=\"missing.png\" id=\"fake-comment\"> -->\n\n{following}\n",
+        inert.join("\n\n")
+    );
+    fs::write(&chapter, &source).unwrap();
+    let publication = build(&manifest).unwrap();
+    let html = publication.html().unwrap();
+    for case in inert.into_iter().chain([following]) {
+        assert!(html.contains(case), "{case}");
+    }
+    assert!(html.contains("&lt;") && html.contains("fake-fence"));
+    assert!(!html.contains("fake-comment"));
+    assert_eq!(
+        publication
+            .anchors
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["chapter", "real"]
+    );
+    assert_eq!(publication.targets["chapter"].counters.chapter, 1);
+    assert_eq!(publication.targets["real"].text, "a &gt; b");
+    let real_block = publication.anchors["real"];
+    assert_eq!(publication.references, [(real_block, "real".into())]);
+    assert_eq!(
+        publication
+            .assets
+            .iter()
+            .map(|asset| asset.url.as_str())
+            .collect::<Vec<_>>(),
+        ["demo.js", "x&y.png"]
+    );
+    let line = source[..source.find(following).unwrap()].lines().count() + 1;
+    for asset in publication.assets {
+        assert_eq!(asset.path, base.join(&asset.url));
+        let origin = asset.origin.unwrap();
+        assert_eq!(origin.occurrence, 0);
+        assert_eq!(origin.first_line, line);
+        assert_eq!(publication.input.sources[origin.occurrence].path, chapter);
+    }
+
+    fs::write(&chapter, "Intro\n\n<img src=missing.png>\n").unwrap();
+    let error = build(&manifest).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!(
+            "{}:3: missing asset \"missing.png\"",
+            chapter.display()
+        )),
+        "{error}"
+    );
+    fs::remove_dir_all(base).unwrap();
+}

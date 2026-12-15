@@ -1,4 +1,4 @@
-use crate::{Block, HTML_ATTR, HTML_TAG, Publication, escape, scalar};
+use crate::{Block, Publication, escape, html, scalar};
 use regex::Regex;
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -25,13 +25,6 @@ pub struct Unit {
     pub blocks: Vec<usize>,
 }
 
-static CLASS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\sclass\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
-static ALT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\salt\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
-static CAPTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<figcaption(?:\s[^>]*)?>(.*?)</figcaption>").unwrap());
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").unwrap());
 static FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([\w-]+)\}").unwrap());
 static REF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r##"<a class="ref-([\w-]+)" href="#([^"]+)"></a>"##).unwrap());
@@ -42,23 +35,16 @@ pub(crate) fn build_targets(blocks: &[Block]) -> BTreeMap<String, Target> {
     let mut targets = BTreeMap::new();
     let mut counters = Counters::default();
     for (block, fragment) in blocks.iter().enumerate() {
-        for tag in HTML_TAG.captures_iter(&fragment.html) {
-            let Some(name) = tag.get(1) else {
+        let tokens: Vec<_> = html::tokens(&fragment.html).collect();
+        for (i, token) in tokens.iter().enumerate() {
+            let html5gum::Token::StartTag(tag) = token else {
                 continue;
             };
-            let name = name.as_str().to_lowercase();
-            let open = tag.get(0).unwrap();
-            let classes = CLASS
-                .captures(open.as_str())
-                .and_then(|c| c.iter().skip(1).flatten().next())
-                .map_or("", |m| m.as_str());
-            let class = |name| classes.split_whitespace().any(|c| c == name);
-            let id = HTML_ATTR
-                .captures_iter(open.as_str())
-                .find(|c| c[1].eq_ignore_ascii_case("id"))
-                .and_then(|c| c.iter().skip(2).flatten().next())
-                .map(|m| m.as_str());
-            match name.as_str() {
+            let name = html::text(&tag.name);
+            let classes = html::attr(tag, b"class").unwrap_or_default();
+            let class = |name| classes.split_ascii_whitespace().any(|c| c == name);
+            let id = html::attr(tag, b"id");
+            match name {
                 "h1" if class("part") => counters.part += 1,
                 "h1" if !class("unnumbered") => {
                     counters.chapter += 1;
@@ -70,29 +56,53 @@ pub(crate) fn build_targets(blocks: &[Block]) -> BTreeMap<String, Target> {
                 _ => {}
             }
             if let Some(id) = id {
-                let remainder = &fragment.html[open.end()..];
-                let closing = format!("</{name}>");
-                let content = remainder.split_once(&closing).map_or("", |(body, _)| body);
-                let text = match name.as_str() {
-                    "img" => ALT
-                        .captures(open.as_str())
-                        .and_then(|c| c.iter().skip(1).flatten().next())
-                        .map_or("", |m| m.as_str()),
-                    "figure" => CAPTION
-                        .captures(content)
-                        .and_then(|c| c.get(1))
-                        .map_or("", |m| m.as_str()),
-                    _ => content,
+                let body = &tokens[i + 1..];
+                let text = if name == "img" {
+                    html::attr(tag, b"alt").unwrap_or_default().to_owned()
+                } else {
+                    label(body, &tag.name)
                 };
                 targets.entry(id.into()).or_insert_with(|| Target {
                     block,
                     counters,
-                    text: TAG.replace_all(text, "").trim().into(),
+                    text: escape(text.trim()),
                 });
             }
         }
     }
     targets
+}
+
+fn label(tokens: &[html5gum::Token<usize>], name: &[u8]) -> String {
+    use html5gum::Token::{EndTag, StartTag, String as Text};
+
+    let Some(end) = tokens
+        .iter()
+        .position(|token| matches!(token, EndTag(tag) if tag.name.as_slice() == name))
+    else {
+        return String::new();
+    };
+    let mut body = &tokens[..end];
+    if name == b"figure" {
+        let Some(start) = body.iter().position(
+            |token| matches!(token, StartTag(tag) if tag.name.as_slice() == b"figcaption"),
+        ) else {
+            return String::new();
+        };
+        body = &body[start + 1..];
+        if let Some(end) = body
+            .iter()
+            .position(|token| matches!(token, EndTag(tag) if tag.name.as_slice() == b"figcaption"))
+        {
+            body = &body[..end];
+        }
+    }
+    body.iter()
+        .filter_map(|token| match token {
+            Text(text) => Some(html::text(text)),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_screen_refs(publication: &mut Publication) {
@@ -106,7 +116,15 @@ pub(crate) fn resolve_screen_refs(publication: &mut Publication) {
         .get("html-refs")
         .and_then(serde_yaml::Value::as_mapping);
     for block in &mut publication.blocks {
+        if !REF.is_match(&block.html) {
+            continue;
+        }
+        let openings = html::tag_starts(&block.html, b"a");
         let html = REF.replace_all(&block.html, |c: &regex::Captures| {
+            let whole = c.get(0).unwrap();
+            if !openings.contains(&whole.start()) {
+                return whole.as_str().to_owned();
+            }
             let kind = &c[1];
             let id = &c[2];
             let Some(target) = publication.targets.get(id) else {
@@ -155,15 +173,14 @@ fn visible(block: &Block) -> bool {
     if block.contents.is_some() || block.page_break {
         return false;
     }
-    !TAG.replace_all(&block.html, "").trim().is_empty()
-        || HTML_TAG.captures_iter(&block.html).any(|tag| {
-            tag.get(1).is_some_and(|name| {
-                matches!(
-                    name.as_str().to_ascii_lowercase().as_str(),
-                    "img" | "svg" | "audio" | "video" | "hr" | "iframe" | "object"
-                )
-            })
-        })
+    html::tokens(&block.html).any(|token| match token {
+        html5gum::Token::String(text) => !html::text(&text).trim().is_empty(),
+        html5gum::Token::StartTag(tag) => matches!(
+            tag.name.as_slice(),
+            b"img" | b"svg" | b"audio" | b"video" | b"hr" | b"iframe" | b"object"
+        ),
+        _ => false,
+    })
 }
 
 impl Publication {

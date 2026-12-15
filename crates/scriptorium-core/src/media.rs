@@ -1,4 +1,4 @@
-use crate::{Block, escape};
+use crate::{Block, escape, html};
 use regex::Regex;
 use std::{collections::BTreeSet, sync::LazyLock};
 
@@ -20,7 +20,15 @@ pub(crate) fn link_audio(blocks: &mut [Block], base: &str) {
                 n += 1;
             }
         }
+        if !PLAYER.is_match(&block.html) {
+            continue;
+        }
+        let audio_tags = html::tag_starts(&block.html, b"audio");
         let html = PLAYER.replace_all(&block.html, |c: &regex::Captures| {
+            let attributes = c.get(3).unwrap();
+            if !audio_tags.contains(&(attributes.start() - "<audio".len())) {
+                return c[0].to_owned();
+            }
             let Some(source) = SRC.captures(&c[3]) else { return c[0].to_owned(); };
             let source = source[1].split(['?', '#']).next().unwrap_or("");
             let file = source.rsplit('/').next().unwrap_or("");

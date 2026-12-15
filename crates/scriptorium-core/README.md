@@ -28,6 +28,7 @@ The workspace lockfile pins the full Rust dependency graph.
 | --- | --- | --- | --- |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | Embedded theme assets |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | Decompress built-in themes |
+| html5gum | 0.8.4 | MIT | HTML tokens and source spans for publication indexing |
 | pulldown-cmark | 0.13.4 | MIT | CommonMark event stream, tables and math delimiters |
 | regex | 1.13.2 | MIT OR Apache-2.0 | Source directives and token recognition |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 | Tagged MathJax SVG geometry |

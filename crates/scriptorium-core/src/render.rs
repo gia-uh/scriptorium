@@ -14,7 +14,6 @@ use syntect::{
     parsing::SyntaxSet,
 };
 
-static COMMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?(?:-->|$)").unwrap());
 static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s_]+").unwrap());
 static REF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"@(fig|tbl|sec|eq|lst|thm|chap|aud)-([\w-]+)").unwrap());
@@ -546,12 +545,6 @@ impl<'a> Compiler<'a> {
                     }
                     output.push(Event::Html(svg.into()));
                 }
-                Event::Html(raw) | Event::InlineHtml(raw) => {
-                    let clean = COMMENTS.replace_all(raw, "");
-                    if !clean.is_empty() {
-                        output.push(Event::Html(clean.into_owned().into()));
-                    }
-                }
                 Event::Text(value) if link_depth == 0 && &text[range.clone()] == value.as_ref() => {
                     emit_text(&mut output, value, text, range.start);
                 }
@@ -560,7 +553,7 @@ impl<'a> Compiler<'a> {
         }
         let mut html = String::new();
         html::push_html(&mut html, output.into_iter());
-        Ok(html)
+        Ok(crate::html::without_comments(html))
     }
 
     fn math(&mut self, tex: &str, display: bool) -> Result<String> {
