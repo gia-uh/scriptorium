@@ -12,8 +12,9 @@ geometry, font embedding, text, named destination and rasterized colors.
 python3 examples/pdf-consumer/check.py
 ```
 
-The check uses Poppler and Python's standard library to create images and
-inspect the PDFs. It starts the consumer with a different working directory,
+The check uses Poppler and PyMuPDF to inspect the PDFs and Python's standard
+library to create the image fixture. Install PyMuPDF with
+`python3 -m pip install pymupdf==1.26.5` in the environment running the check. It starts the consumer with a different working directory,
 reverses the two stylesheet inputs, and removes each required asset while
 leaving the matching decoy in place.
 
@@ -48,3 +49,10 @@ aspect ratio. Keep smaller viewports at their original size.
 `check.py` checks the repeated header above body text, the split table, the
 page note, link destinations, slide placement, and rendered SVG endpoint and
 marker pixels.
+
+For highlighted listings followed by output and prose, set `overflow: visible`
+on the listing and output containers. Use `position: static` on listing wrappers
+that have no positioned descendants. Stock Umbruch 0.9.1 emits text in overflow-
+clipped or relatively positioned containers after later in-flow siblings in the
+PDF content stream. Check the prepared listing for overflow and verify its order
+with `pdftotext -raw`, including at page breaks.

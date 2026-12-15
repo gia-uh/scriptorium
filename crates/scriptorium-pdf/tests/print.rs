@@ -288,3 +288,52 @@ fn data_svg_resources_resolve_at_the_referring_document() {
         missing();
     }
 }
+
+#[test]
+fn prepared_listings_keep_raw_order_across_page_breaks() {
+    let root = tempfile::tempdir().unwrap();
+    let pdf = root.path().join("listing.pdf");
+    for lines in [1, 24] {
+        let listing = (1..=lines)
+            .map(|line| format!("<span>LISTING {line:02}</span>\n"))
+            .collect::<String>();
+        let html = format!(
+            r#"<!doctype html><meta charset="utf-8">
+            <style>
+            @page {{ size: 300px 240px; margin: 24px }}
+            .hl, .output {{ background: #eee; border: 1px solid #ccc; padding: 6px }}
+            .codeblock {{ position: relative }}
+            .hl {{ overflow: hidden }}
+            .hl pre {{ margin: 0; white-space: pre-wrap }}
+            .codeblock {{ position: static }}
+            .hl, .output {{ overflow: visible }}
+            </style>
+            <div class="codeblock"><span class="code-src"><div class="hl"><pre>{listing}</pre></div></span></div>
+            <pre class="output">OUTPUT SECOND</pre><p>PARAGRAPH THIRD</p>"#
+        );
+        save(input(root.path(), &html), &pdf);
+        for mode in ["-raw", "-layout"] {
+            let text = inspect("pdftotext", &[mode], &pdf, true);
+            let pages: Vec<_> = text
+                .split('\x0c')
+                .filter(|p| !p.trim().is_empty())
+                .collect();
+            assert!(pages[0].contains("LISTING 01"), "{text}");
+            if lines > 1 {
+                assert!(!pages[0].contains("LISTING 24"), "{text}");
+            } else {
+                assert_eq!(pages.len(), 1, "{text}");
+            }
+            let actual: Vec<_> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            let mut expected: Vec<_> = (1..=lines)
+                .map(|line| format!("LISTING {line:02}"))
+                .collect();
+            expected.extend(["OUTPUT SECOND".into(), "PARAGRAPH THIRD".into()]);
+            assert_eq!(actual, expected);
+        }
+    }
+}
