@@ -444,7 +444,24 @@ impl Staging {
                 };
                 let replacement = if let Some(kind) = kind {
                     self.stage(referrer, &attr.value, kind)?
-                } else if key == "style" || (name.ns == ns!(svg) && attr.value.contains("url(")) {
+                } else if key == "style"
+                    || (name.ns == ns!(svg)
+                        && attr.name.ns == ns!()
+                        && matches!(
+                            key,
+                            "clip-path"
+                                | "color-profile"
+                                | "cursor"
+                                | "fill"
+                                | "filter"
+                                | "marker"
+                                | "marker-start"
+                                | "marker-mid"
+                                | "marker-end"
+                                | "mask"
+                                | "stroke"
+                        ))
+                {
                     self.css(&attr.value, referrer, key == "style")?
                 } else {
                     continue;

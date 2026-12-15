@@ -290,6 +290,98 @@ fn data_svg_resources_resolve_at_the_referring_document() {
 }
 
 #[test]
+fn svg_presentation_urls_use_css_tokens_and_the_referring_path() {
+    let root = tempfile::tempdir().unwrap();
+    let staged = root.path();
+    // Valid decoys at the root and beside the HTML, but never at the SVG's base.
+    let decoy = r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="Paint"><stop stop-color="blue"/></linearGradient></defs></svg>"#;
+    fs::create_dir_all(staged.join("pages/art")).unwrap();
+    fs::write(staged.join("Paint.svg"), decoy).unwrap();
+
+    let assert_missing = |html: &str, expected_referrer: &str| {
+        let result = render(input(staged, html));
+        assert!(
+            matches!(
+                result,
+                Err(RenderError::Resource { ref referrer, ref url, .. })
+                    if referrer == expected_referrer && url == "Paint.svg#Paint"
+            ),
+            "expected missing Paint.svg#Paint from {expected_referrer}: {:?}",
+            result.map(|pdf| pdf.bytes.len())
+        );
+    };
+    for (function, encoded) in [("url", "dXJs"), ("URL", "VVJM"), ("uRl", "dVJs")] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><rect fill="  {function}(Paint.svg#Paint)"/></svg>"#
+        );
+        let percent =
+            percent_encoding::utf8_percent_encode(&svg, percent_encoding::NON_ALPHANUMERIC);
+        // The two leading spaces align the three-letter function on a base64 boundary.
+        let base64 = format!(
+            "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxyZWN0IGZpbGw9IiAg{encoded}KFBhaW50LnN2ZyNQYWludCkiLz48L3N2Zz4="
+        );
+        for url in [
+            format!("data:image/svg+xml,{percent}"),
+            format!("data:image/svg+xml;base64,{base64}"),
+        ] {
+            assert_missing(&format!("<img src='{url}'>"), "pages/book.html");
+        }
+    }
+
+    // Quoting, an escaped function name and an inline style all use the CSS lexer.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect stroke="u\72 l('Paint.svg#Paint')"/></svg>"#;
+    assert_missing(svg, "pages/book.html");
+    assert_missing(
+        r#"<svg><rect style="fill: UrL( 'Paint.svg#Paint' )"/></svg>"#,
+        "pages/book.html",
+    );
+
+    fs::write(staged.join("pages/Paint.svg"), decoy).unwrap();
+    fs::write(staged.join("pages/art/shape.svg"), svg).unwrap();
+    assert_missing(r#"<img src="art/shape.svg">"#, "pages/art/shape.svg");
+}
+
+#[test]
+fn svg_local_paint_and_metadata_survive_resource_validation() {
+    let root = tempfile::tempdir().unwrap();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+      <metadata>url(ignored-text.svg)</metadata>
+      <defs><linearGradient id="Paint"><stop stop-color="#ff0000"/></linearGradient></defs>
+      <rect width="40" height="40" data-label="url(ignored-attribute.svg)" fill="url(#Paint)"/>
+    </svg>"##;
+    let percent = percent_encoding::utf8_percent_encode(svg, percent_encoding::NON_ALPHANUMERIC);
+    fs::create_dir(root.path().join("pages")).unwrap();
+    fs::write(root.path().join("pages/shape.svg"), svg).unwrap();
+    let pdf = root.path().join("paint.pdf");
+    for html in [
+        svg.to_owned(),
+        format!("<img src='data:image/svg+xml,{percent}'>"),
+        "<img src='shape.svg'>".into(),
+    ] {
+        save(input(root.path(), &html), &pdf);
+        let output = Command::new("pdftoppm")
+            .args(["-r", "96", "-singlefile"])
+            .arg(&pdf)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let pixels = output
+            .stdout
+            .splitn(4, |&byte| byte == b'\n')
+            .nth(3)
+            .unwrap();
+        let red_pixels = pixels
+            .chunks_exact(3)
+            .filter(|pixel| *pixel == [255, 0, 0])
+            .count();
+        assert!(
+            red_pixels > 900,
+            "expected red local paint: {red_pixels} pixels"
+        );
+    }
+}
+
+#[test]
 fn prepared_listings_keep_raw_order_across_page_breaks() {
     let root = tempfile::tempdir().unwrap();
     let pdf = root.path().join("listing.pdf");
