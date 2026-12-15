@@ -54,6 +54,8 @@ jobs:
           mkdir "$RUNNER_TEMP/oracle"
           git archive 62dd0e788cf2625c1c995dc0979b5f0cc644267e | tar -x -C "$RUNNER_TEMP/oracle"
           uv sync --locked --project "$RUNNER_TEMP/oracle"
+          python crates/scriptorium/tests/freeze_compat.py \
+            target/debug/scriptorium "$RUNNER_TEMP/oracle/.venv/bin/scriptorium"
           python crates/scriptorium-core/tests/compare.py \
             --oracle "$RUNNER_TEMP/oracle" \
             --candidate target/debug/examples/compile \

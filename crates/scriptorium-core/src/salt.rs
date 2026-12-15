@@ -46,14 +46,14 @@ impl Intervals {
                 list.push(block);
             } else {
                 if !list.is_empty() {
-                    self.push(&list.join("\n"));
+                    self.push(&list.join("\n\n"));
                     list.clear();
                 }
                 self.push(block);
             }
         }
         if !list.is_empty() {
-            self.push(&list.join("\n"));
+            self.push(&list.join("\n\n"));
         }
         lines.clear();
     }
