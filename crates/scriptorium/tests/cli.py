@@ -272,6 +272,24 @@ View()
     (root / "first.md").write_text((root / "first.md").read_text().replace("VALUE = 35", "VALUE = 50"))
     invoke(binary, root, *args, "dependency.html")
     assert "survives 57" in (root / "dependency.html").read_text()
+    external = fixture(root, "external/stale_import.py", "VALUE = 35\n")
+    stamp = 1_700_000_000
+    os.utime(external, (stamp, stamp))
+    subprocess.run(["python3", "-c",
+        "import py_compile,sys; py_compile.compile(sys.argv[1],doraise=True,"
+        "invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)",str(external)],check=True)
+    external.write_text("VALUE = 57\n")
+    os.utime(external, (stamp, stamp))
+    fixture(root, "same-time.md", """---
+execute: {pythonpath: [external]}
+---
+```python {run echo=false}
+from stale_import import VALUE
+print("fresh dependency", VALUE)
+```
+""")
+    invoke(binary, root, "render", "same-time.md", "--html", "-o", "same-time.html")
+    assert "fresh dependency 57" in (root / "same-time.html").read_text()
     fixture(root, "legacy.md", "```sh {run echo=false}\nprintf live\n```\n")
     key = hashlib.sha256(b"sh -s\0printf live").hexdigest()
     fixture(root, ".scriptorium/freeze.json", json.dumps({key: "legacy value"}))

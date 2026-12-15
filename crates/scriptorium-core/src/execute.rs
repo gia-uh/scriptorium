@@ -126,12 +126,21 @@ pub(crate) struct Session {
     cmd: HashMap<String, Vec<String>>,
     search: Vec<PathBuf>,
     execution_search: Vec<PathBuf>,
+    bytecode_prefix: Option<PathBuf>,
     chain: HashMap<String, Vec<String>>,
     cache: serde_json::Map<String, Json>,
     cache_path: PathBuf,
     mode: Execution,
     salts: Option<Vec<String>>,
     interval: usize,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(prefix) = &self.bytecode_prefix {
+            let _ = fs::remove_dir(prefix);
+        }
+    }
 }
 
 impl Session {
@@ -247,6 +256,7 @@ impl Session {
             cmd,
             search,
             execution_search,
+            bytecode_prefix: None,
             chain: HashMap::new(),
             cache,
             cache_path,
@@ -342,11 +352,18 @@ impl Session {
             }
             result
         } else {
+            // A timestamp-based bytecode cache can retain an import after a
+            // same-size edit in the same second. Read source through an unused
+            // bytecode prefix and suppress writes for this evaluation session.
+            if self.bytecode_prefix.is_none() {
+                self.bytecode_prefix = Some(execution_directory(&self.base)?);
+            }
             let result = subprocess(
                 cmd,
                 &program,
                 &self.cwd,
                 &self.execution_search,
+                self.bytecode_prefix.as_deref().unwrap(),
                 self.timeout,
                 driven,
             )?;
@@ -606,6 +623,7 @@ fn subprocess(
     program: &str,
     cwd: &Path,
     search: &[PathBuf],
+    bytecode_prefix: &Path,
     timeout: Duration,
     driven: bool,
 ) -> Result<CellResult> {
@@ -620,6 +638,8 @@ fn subprocess(
         command
             .args(&cmd[1..])
             .current_dir(cwd)
+            .env("PYTHONPYCACHEPREFIX", bytecode_prefix)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
             .stdin(Stdio::from(files[0].1.try_clone()?))
             .stdout(Stdio::from(files[1].1.try_clone()?))
             .stderr(Stdio::from(files[2].1.try_clone()?));
