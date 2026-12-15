@@ -279,6 +279,10 @@ def test_updating_one_book_leaves_the_others_cache(browser, serve, tmp_path):
     a1 = build_example(tmp_path / "a1")
     shutil.copytree(a1, root / "a")
     shutil.copytree(a1, root / "b")
+    # SimpleHTTPRequestHandler validates worker updates at whole-second precision.
+    worker = root / "a/sw.js"
+    first_revision = 1_700_000_000
+    os.utime(worker, (first_revision, first_revision))
     base = serve(root)
     ctx = browser.new_context(**PHONE)
     page = ctx.new_page()
@@ -289,6 +293,8 @@ def test_updating_one_book_leaves_the_others_cache(browser, serve, tmp_path):
     a2 = build_example(tmp_path / "a2", replace=("cerillas", "fósforos"))
     shutil.rmtree(root / "a")
     shutil.copytree(a2, root / "a")
+    next_revision = first_revision + 2
+    os.utime(worker, (next_revision, next_revision))
     # the edition check is the browser's; ask again until /a/'s cache turns over
     old_a = [k for k in before if k.startswith("book:/a/:")][0]
     for _ in range(60):
