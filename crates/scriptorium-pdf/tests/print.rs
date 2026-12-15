@@ -222,3 +222,69 @@ fn explicit_fallback_order_selects_embedded_face() {
         assert!(fonts.contains(actual), "{fonts}");
     }
 }
+
+#[test]
+fn data_svg_resources_resolve_at_the_referring_document() {
+    // A data SVG has no directory of its own. Its resource uses the caller's base.
+    let root = tempfile::tempdir().unwrap();
+    let intended = root.path().join("pages/art");
+    fs::create_dir_all(&intended).unwrap();
+    fs::create_dir(root.path().join("art")).unwrap();
+    let png = |base64: &str| {
+        data_url::DataUrl::process(&format!("data:image/png;base64,{base64}"))
+            .unwrap()
+            .decode_to_vec()
+            .unwrap()
+            .0
+    };
+    let red = png(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+    );
+    let blue = png(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC",
+    );
+    fs::write(root.path().join("art/mark.png"), blue).unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image href="art/mark.png" width="40" height="40"/></svg>"#;
+    let percent = percent_encoding::utf8_percent_encode(svg, percent_encoding::NON_ALPHANUMERIC);
+    // Fixed base64 encoding of the same fixture.
+    let base64 = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSI0MCI+PGltYWdlIGhyZWY9ImFydC9tYXJrLnBuZyIgd2lkdGg9IjQwIiBoZWlnaHQ9IjQwIi8+PC9zdmc+";
+    for url in [
+        format!("data:image/svg+xml,{percent}"),
+        format!("data:image/svg+xml;base64,{base64}"),
+    ] {
+        let job = || input(root.path(), &format!("<img src='{url}'>"));
+        let missing = || {
+            assert!(matches!(
+                render(job()),
+                Err(RenderError::Resource { referrer, url, .. })
+                    if referrer == "pages/book.html" && url == "art/mark.png"
+            ));
+        };
+        missing();
+        let asset = intended.join("mark.png");
+        fs::write(&asset, &red).unwrap();
+        let pdf = root.path().join("visible.pdf");
+        save(job(), &pdf);
+        let output = std::process::Command::new("pdftoppm")
+            .args(["-r", "96", "-singlefile"])
+            .arg(pdf)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let pixels = output
+            .stdout
+            .splitn(4, |&byte| byte == b'\n')
+            .nth(3)
+            .unwrap();
+        assert!(
+            pixels
+                .chunks_exact(3)
+                .filter(|pixel| *pixel == [255, 0, 0])
+                .count()
+                > 900
+        );
+        assert!(!pixels.chunks_exact(3).any(|pixel| pixel == [0, 0, 255]));
+        fs::remove_file(asset).unwrap();
+        missing();
+    }
+}

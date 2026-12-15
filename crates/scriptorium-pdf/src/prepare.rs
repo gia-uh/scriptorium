@@ -26,6 +26,7 @@ struct Staging {
     staged: HashMap<(String, Kind), String>,
     active: HashSet<String>,
     next_file: usize,
+    svg_depth: usize,
     fallback: String,
 }
 
@@ -138,8 +139,17 @@ impl Staging {
             return Ok(url.into());
         }
         if data_url(url) && kind != Kind::Css {
-            data_url::DataUrl::process(url)
+            let data = data_url::DataUrl::process(url)
                 .map_err(|_| resource_error(referrer, url, "invalid data URL"))?;
+            if kind == Kind::Asset && data.mime_type().matches("image", "svg+xml") {
+                let (bytes, _) = data
+                    .decode_to_vec()
+                    .map_err(|_| resource_error(referrer, url, "invalid data URL"))?;
+                let (svg, changed) = self.svg(bytes, referrer, referrer, url)?;
+                if changed {
+                    return Ok(with_fragment(&self.write(&svg, "svg")?, url));
+                }
+            }
             return Ok(url.into());
         }
         if data_url(url) {
@@ -170,7 +180,7 @@ impl Staging {
                 }
                 let svg = self.svg(bytes, &logical, referrer, url);
                 self.active.remove(&logical);
-                (svg?, "svg")
+                (svg?.0, "svg")
             }
             _ => (bytes, "bin"),
         };
@@ -186,19 +196,32 @@ impl Staging {
         logical: &str,
         referrer: &str,
         url: &str,
-    ) -> Result<Vec<u8>, RenderError> {
+    ) -> Result<(Vec<u8>, bool), RenderError> {
+        if self.svg_depth >= 32 {
+            return Err(resource_error(
+                referrer,
+                url,
+                "excessively nested SVG resources",
+            ));
+        }
         let source = String::from_utf8(bytes)
             .map_err(|_| resource_error(referrer, url, "SVG is not UTF-8"))?;
-        let dom =
-            xml5ever::driver::parse_document(RcDom::default(), Default::default()).one(source);
-        self.html_node(&dom.document, logical)?;
+        let dom = xml5ever::driver::parse_document(RcDom::default(), Default::default())
+            .one(source.as_str());
+        self.svg_depth += 1;
+        let changed = self.html_node(&dom.document, logical);
+        self.svg_depth -= 1;
+        let changed = changed?;
+        if !changed {
+            return Ok((source.into_bytes(), false));
+        }
         let mut result = Vec::new();
         xml5ever::serialize::serialize(
             &mut result,
             &SerializableHandle::from(dom.document.clone()),
             Default::default(),
         )?;
-        Ok(result)
+        Ok((result, true))
     }
 
     fn css_bytes(
@@ -394,7 +417,8 @@ impl Staging {
         }
     }
 
-    fn html_node(&mut self, node: &Handle, referrer: &str) -> Result<(), RenderError> {
+    fn html_node(&mut self, node: &Handle, referrer: &str) -> Result<bool, RenderError> {
+        let mut changed = false;
         if let NodeData::Element { name, attrs, .. } = &node.data {
             let mut attrs = attrs.borrow_mut();
             let tag = name.local.as_ref();
@@ -407,6 +431,7 @@ impl Staging {
                     .any(|token| token.eq_ignore_ascii_case("stylesheet"))
             {
                 // The print backend recognizes only this exact relation.
+                changed |= &*rel.value != "stylesheet";
                 rel.value = "stylesheet".into();
                 stylesheet = true;
             }
@@ -417,25 +442,31 @@ impl Staging {
                     ("img", "src") | ("image" | "feImage" | "use", "href") => Some(Kind::Asset),
                     _ => None,
                 };
-                if let Some(kind) = kind {
-                    attr.value = self.stage(referrer, &attr.value, kind)?.into();
+                let replacement = if let Some(kind) = kind {
+                    self.stage(referrer, &attr.value, kind)?
                 } else if key == "style" || (name.ns == ns!(svg) && attr.value.contains("url(")) {
-                    attr.value = self.css(&attr.value, referrer, key == "style")?.into();
-                }
+                    self.css(&attr.value, referrer, key == "style")?
+                } else {
+                    continue;
+                };
+                changed |= replacement != &*attr.value;
+                attr.value = replacement.into();
             }
             if tag == "style" {
                 for child in node.children.borrow().iter() {
                     if let NodeData::Text { contents } = &child.data {
                         let mut text = contents.borrow_mut();
-                        *text = self.css(&text, referrer, false)?.into();
+                        let replacement = self.css(&text, referrer, false)?;
+                        changed |= replacement != &**text;
+                        *text = replacement.into();
                     }
                 }
             }
         }
         for child in node.children.borrow().iter() {
-            self.html_node(child, referrer)?;
+            changed |= self.html_node(child, referrer)?;
         }
-        Ok(())
+        Ok(changed)
     }
 }
 
@@ -488,6 +519,7 @@ pub(super) fn prepare(input: PrintInput) -> Result<Prepared, RenderError> {
         staged: HashMap::new(),
         active: HashSet::new(),
         next_file: 0,
+        svg_depth: 0,
         fallback: String::new(),
     };
     let mut font_css = String::new();

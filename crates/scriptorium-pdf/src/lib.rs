@@ -10,6 +10,8 @@
 //! Document styles retain their order. Supplied sheets follow them as author
 //! styles in list order. Page defaults precede the document cascade. Data URLs,
 //! same-document fragments and outbound hyperlinks retain their meaning.
+//! Relative dependencies in a data SVG use the logical path of the resource
+//! that supplied the data URL. SVG resource nesting is limited to 32 levels.
 
 mod prepare;
 
