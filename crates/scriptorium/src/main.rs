@@ -34,6 +34,9 @@ fn run() -> Result<u8> {
             "--list-checkpoints" if tangle && !list => list = true,
             "--all-checkpoints" if tangle && !all => all = true,
             "--checkpoint" if tangle && label.is_none() => label = Some(argument(&mut args, &arg)?),
+            value if tangle && label.is_none() && value.starts_with("--checkpoint=") => {
+                label = Some(value["--checkpoint=".len()..].to_owned());
+            }
             "-d" | "--dir" if tangle && root.is_none() => {
                 root = Some(PathBuf::from(argument(&mut args, &arg)?))
             }

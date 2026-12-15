@@ -46,7 +46,54 @@ pub(crate) fn opens_comment(line: &str) -> bool {
     false
 }
 
+/// Find nested checkpoint openers and inline literals that span directive lines.
+pub(crate) fn checkpoint_context(text: &str) -> (Option<usize>, Vec<Range<usize>>) {
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+
+    static CONTAINER_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[ \t]|>[ \t]?|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)+$").unwrap()
+    });
+    let mut depth = 0;
+    let mut code_block = false;
+    let mut literals = Vec::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_) | Tag::Item) => depth += 1,
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::Item) => depth -= 1,
+            Event::Start(Tag::CodeBlock(kind)) => {
+                code_block = true;
+                if depth > 0 || matches!(kind, CodeBlockKind::Indented) {
+                    let line_start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+                    literals.push(line_start..range.end);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => code_block = false,
+            Event::Code(_) | Event::InlineHtml(_) => literals.push(range.start + 1..range.end),
+            Event::Text(_) if depth > 0 && !code_block => {
+                let before = &text[..range.start];
+                let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+                // A column-zero directive can end a list or quote even when
+                // CommonMark treats it as lazy paragraph continuation.
+                if CONTAINER_PREFIX.is_match(&before[line_start..])
+                    && delimiter(text[range.start..].lines().next().unwrap_or(""), b':')
+                        .is_some_and(|(_, info)| {
+                            info.split_whitespace().next() == Some("checkpoint")
+                        })
+                {
+                    return (Some(range.start), literals);
+                }
+            }
+            _ => {}
+        }
+    }
+    (None, literals)
+}
+
 pub(crate) fn scan(text: &str) -> Vec<Node<'_>> {
+    scan_with_literals(text, &[])
+}
+
+pub(crate) fn scan_with_literals<'a>(text: &'a str, literals: &[Range<usize>]) -> Vec<Node<'a>> {
     let mut nodes = Vec::new();
     let mut start = 0;
     let mut end = 0;
@@ -55,9 +102,16 @@ pub(crate) fn scan(text: &str) -> Vec<Node<'_>> {
     let mut raw_text = None;
     let mut stack = Vec::new();
     let mut component = None;
+    let mut literals = literals.iter().peekable();
     for line in text.split_inclusive('\n') {
         let offset = end;
         end += line.len();
+        while literals.peek().is_some_and(|range| range.end <= offset) {
+            literals.next();
+        }
+        if literals.peek().is_some_and(|range| range.contains(&offset)) {
+            continue;
+        }
         let trimmed = line.trim();
         // A raw HTML block owns whole lines through its matching closing tag.
         // Leave those bytes in the Markdown slice, including any delimiters.

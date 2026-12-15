@@ -112,7 +112,17 @@ fn scan_chapter(
     nested: bool,
     out: &mut Chapter,
 ) -> Result<()> {
-    for node in scan::scan(text) {
+    let (nested_marker, literals) = scan::checkpoint_context(text);
+    if let Some(at) = nested_marker {
+        let start = base + at;
+        let origin = input.origin(start..start + 1).unwrap();
+        return Err(format!(
+            "{}: malformed or nested checkpoint",
+            location(input, &origin)
+        )
+        .into());
+    }
+    for node in scan::scan_with_literals(text, &literals) {
         let start = base + node.range.start;
         match node.kind {
             Kind::Markdown(md) => {
@@ -715,9 +725,6 @@ pub fn extract(
                             Selection::All => prefix.join(&marker.label),
                             _ => continue,
                         };
-                        if matches!(mode, Selection::One(_)) {
-                            definitions(input, &chapter.blocks, &label)?;
-                        }
                         let exports = collect(input, &chapter.blocks[..marker.end], &label)?;
                         if exports.is_empty() {
                             return Err(format!(

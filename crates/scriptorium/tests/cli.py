@@ -120,6 +120,87 @@ outputs: {plain: {format: tangle}, staged: {format: tangle, checkpoints: true}}
     assert not (root / "combined/__init__.py").exists()
 
 
+def checkpoint_boundaries(binary, root):
+    early = "```python {export=court.py}\nprint(1)\n```\n\n::: checkpoint early\n:::\n\n"
+    manifest = fixture(root, "Book Plan.yaml", "files: [Chapter 2.md]\n")
+    for marker, line, diagnostic in (
+        ("> ::: checkpoint nested\n> :::\n", 8, "nested"),
+        ("- item\n\n  ::: checkpoint nested\n  :::\n", 10, "nested"),
+        ("1. item\n\n   ::: checkpoint BAD\n   :::\n", 10, "nested"),
+        ("- ::: checkpoint nested\n  :::\n", 8, "nested"),
+        ("::: callout\n::: checkpoint nested\n:::\n:::\n", 9, "nested"),
+        ("::: checkpoint early\n:::\n", 8, "duplicate"),
+        ("::: checkpoint BAD\n:::\n", 8, "malformed"),
+    ):
+        source = fixture(root, "Chapter 2.md", early + marker)
+        for path, label in ((source, "early"), (manifest, "Chapter 2/early")):
+            for options in (
+                ("--list-checkpoints",),
+                ("--checkpoint", label, "-d", "output"),
+                ("--all-checkpoints", "-d", "output"),
+                (),
+            ):
+                proc = invoke(binary, root, "tangle", *options, path, status=2)
+                assert f"Chapter 2.md:{line}:" in proc.stderr and diagnostic in proc.stderr
+                assert not proc.stdout and not (root / "output").exists()
+                assert not (root / "court.py").exists()
+
+    for sample in (
+        "> ```text\n> ::: checkpoint literal\n> :::\n> ```\n",
+        "- item\n\n      ::: checkpoint literal\n      :::\n",
+        "    ::: checkpoint literal\n    :::\n",
+        "<pre>\n::: checkpoint literal\n:::\n</pre>\n",
+        "<!--\n::: checkpoint literal\n:::\n-->\n",
+        "A `literal\n::: checkpoint literal\n:::\nexample`.\n",
+        "- item\n",
+        "> quote\n",
+    ):
+        source = fixture(root, "Chapter 2.md", early + sample + "::: checkpoint valid\n:::\n")
+        assert invoke(binary, root, "tangle", "--list-checkpoints", source).stdout == "early\nvalid\n"
+        invoke(binary, root, "tangle", "--checkpoint", "valid", "-d", "output", source)
+        assert (root / "output/court.py").read_bytes() == b"print(1)\n"
+
+    for bad in ("{append=missing}\nwrong", "{export=late.py}\n<<missing>>"):
+        source = fixture(
+            root, "Chapter 2.md",
+            early + f"```python {bad}\n```\n\n::: checkpoint late\n:::\n",
+        )
+        for path, early_label, late_label in (
+            (source, "early", "late"), (manifest, "Chapter 2/early", "Chapter 2/late")
+        ):
+            invoke(binary, root, "tangle", "--checkpoint", early_label, "-d", "output", path)
+            for options in (("--checkpoint", late_label), (), ("--all-checkpoints",)):
+                proc = invoke(binary, root, "tangle", *options, "-d", "invalid", path, status=2)
+                assert "Chapter 2.md:8" in proc.stderr and "'missing'" in proc.stderr
+                assert not (root / "invalid").exists()
+            assert (root / "output/court.py").read_bytes() == b"print(1)\n"
+
+
+def checkpoint_arguments(binary, root):
+    source = '```python {export=court.py}\nprint("{{piece}}")\n```\n\n::: checkpoint serve\n:::\n'
+    fixture(root, "Chapter 2.md", source)
+    fixture(root, "Book Plan.yaml", "files: [Chapter 2.md]\nvars: {piece: paddle}\n")
+    invoke(binary, root, "tangle", "--checkpoint=Chapter 2/serve", "--", "./Book Plan.yaml")
+    assert (root / "court.py").read_bytes() == b'print("paddle")\n'
+    invoke(binary, root, "tangle", "--checkpoint=serve", "--", "Chapter 2.md")
+    assert (root / "court.py").read_bytes() == b'print("{{piece}}")\n'
+    chapter = "-Chapter $'2.md"
+    manifest = "-Book $'Plan.yml"
+    fixture(root, chapter, source)
+    fixture(root, manifest, f'files: ["{chapter}"]\nvars: {{piece: paddle}}\n')
+    label = chapter.removesuffix(".md") + "/serve"
+    for selector in (("--checkpoint", label), ("--checkpoint=" + label,)):
+        invoke(binary, root, "tangle", *selector, "--", manifest)
+        assert (root / "court.py").read_bytes() == b'print("paddle")\n'
+    for selector in (
+        ("--checkpoint=",), ("--checkpoint=-1",), ("--checkpoint", "--"),
+        ("--checkpoint", label, "--checkpoint=" + label),
+        ("--checkpoint=" + label, "--list-checkpoints"),
+    ):
+        invoke(binary, root, "tangle", *selector, "--", manifest, status=2)
+        assert (root / "court.py").read_bytes() == b'print("paddle")\n'
+
+
 def invalid(binary, root):
     early = "```python {export=out.py}\nx = 1\n```\n\n::: checkpoint serve\n:::\n"
     fixture(root, "bad.md", early + "\n```python {export=out.py}\n<<missing>>\n```\n")
@@ -351,7 +432,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
-    checks = (tangle, invalid, execute, isolation)
+    checks = (tangle, invalid, checkpoint_boundaries, checkpoint_arguments, execute, isolation)
     for check in checks:
         with tempfile.TemporaryDirectory() as directory:
             check(args.binary.resolve(), Path(directory))
