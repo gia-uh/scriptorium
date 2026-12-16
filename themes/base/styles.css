@@ -55,6 +55,12 @@ em { font-style:italic; }
 img { max-width:100%; height:auto; }
 sup, sub { line-height:0; }
 
+/* Themes without chapter numbering use the target heading as the print label.
+   A child theme can replace it with its own numbering and wording. */
+@media print {
+  a.ref-chap::after { content: target-text(attr(href url)); }
+}
+
 /* figures: image fills content width; caption travels with the image */
 figure { margin:4mm 0; break-inside:avoid; }
 figure img { width:100%; height:auto; display:block; }
