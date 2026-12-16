@@ -183,7 +183,7 @@ fn asset(
     directory: &str,
     files: &mut Files,
 ) -> Result<String> {
-    copy_asset(&publication.input.asset_base, url, directory, None, files)
+    copy_asset(&publication.input.asset_base, url, directory, None, files).map(|(url, _)| url)
 }
 
 fn copy_asset(
@@ -192,10 +192,10 @@ fn copy_asset(
     directory: &str,
     images: Option<Images>,
     files: &mut Files,
-) -> Result<String> {
+) -> Result<(String, Option<(u32, u32)>)> {
     let parsed = theme::file_url(base, url)?;
     if parsed.scheme() != "file" || url.starts_with("//") {
-        return Ok(url.into());
+        return Ok((url.into(), None));
     }
     let source = parsed
         .to_file_path()
@@ -209,6 +209,7 @@ fn copy_asset(
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase();
+    let mut dimensions = None;
     if let Some(images) = images
         && matches!(extension.as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp")
     {
@@ -223,12 +224,13 @@ fn copy_asset(
             image
         }
         .to_rgba8();
+        dimensions = Some(image.dimensions());
         bytes = encode_webp(&image, images.quality)?;
         extension = "webp".into();
     }
     let name = format!("{directory}/{}.{extension}", &digest(&bytes)[..20]);
     files.entry(name.clone()).or_insert(bytes);
-    Ok(format!(
+    let url = format!(
         "{}{}{}",
         name,
         parsed
@@ -237,7 +239,8 @@ fn copy_asset(
         parsed
             .fragment()
             .map_or_else(String::new, |value| format!("#{value}"))
-    ))
+    );
+    Ok((url, dimensions))
 }
 
 fn decode_image(bytes: &[u8]) -> Result<image::DynamicImage> {
@@ -328,6 +331,7 @@ fn body(
             continue;
         }
         let mut failure = None;
+        let mut sizes = Vec::new();
         let mut fragment = attributes(&block.html, |tag, key, value| {
             if !html::asset_attribute(tag, key) || value.starts_with('#') {
                 return None;
@@ -345,7 +349,12 @@ fn body(
                 images,
                 files,
             ) {
-                Ok(url) => Some(url),
+                Ok((url, dimensions)) => {
+                    if tag == b"img" {
+                        sizes.push(dimensions);
+                    }
+                    Some(url)
+                }
                 Err(error) => {
                     failure = Some(error);
                     None
@@ -355,13 +364,26 @@ fn body(
         if let Some(error) = failure {
             return Err(error);
         }
-        if images.lazy {
-            for position in html::tag_starts(&fragment, b"img").into_iter().rev() {
-                let tag = html::start_tags(&fragment[position..]).next().unwrap();
-                if html::attr(&tag, b"loading").is_none() {
-                    fragment.insert_str(position + "<img".len(), " loading=\"lazy\"");
-                }
+        let mut sizes = sizes.into_iter();
+        let mut image_attributes = Vec::new();
+        for position in html::tag_starts(&fragment, b"img") {
+            let tag = html::start_tags(&fragment[position..]).next().unwrap();
+            let mut attrs = String::new();
+            if images.lazy && html::attr(&tag, b"loading").is_none() {
+                attrs.push_str(" loading=\"lazy\"");
             }
+            if html::attr(&tag, b"src").is_some_and(|src| !src.starts_with('#'))
+                && let Some(Some((width, height))) = sizes.next()
+                && reader
+                && html::attr(&tag, b"width").is_none()
+                && html::attr(&tag, b"height").is_none()
+            {
+                attrs.push_str(&format!(" width=\"{width}\" height=\"{height}\""));
+            }
+            image_attributes.push((position, attrs));
+        }
+        for (position, attrs) in image_attributes.into_iter().rev() {
+            fragment.insert_str(position + "<img".len(), &attrs);
         }
         if reader && first_paragraph && fragment.starts_with("<p>") {
             first_paragraph = false;
@@ -425,7 +447,7 @@ fn stylesheet(css: &str, base: &Path, files: &mut Files) -> Result<String> {
             None,
             files,
         )
-        .map(Some)
+        .map(|(url, _)| Some(url))
     })
 }
 
@@ -472,7 +494,7 @@ fn book(publication: &Publication, spec: &Value, files: &mut Files) -> Result<St
     let images = Images::new(spec, true)?;
     let mut front = String::new();
     if let Some(cover) = spec["cover"].as_str() {
-        let cover = copy_asset(
+        let (cover, _) = copy_asset(
             &publication.input.asset_base,
             cover,
             "img",
