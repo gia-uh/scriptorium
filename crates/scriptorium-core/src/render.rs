@@ -865,7 +865,7 @@ fn css_content(text: &str, meta: &Mapping) -> String {
         .join(" ")
 }
 
-pub(crate) fn document(publication: &Publication, theme_css: &str) -> Result<String> {
+pub(crate) fn document(publication: &Publication, theme_css: &str, print: bool) -> Result<String> {
     let theme = &publication.theme;
     let meta = &publication.metadata;
     let page = theme.metadata.get("page");
@@ -924,6 +924,9 @@ pub(crate) fn document(publication: &Publication, theme_css: &str) -> Result<Str
     let font = format!("font-family:{heading_family};font-size:7.5pt;color:var(--muted)");
     let mut running_text = std::collections::BTreeSet::new();
     let mut register = |content: &str, family| {
+        if !print {
+            return;
+        }
         for (string, level) in [("string(chapter", 1), ("string(section", 2)] {
             if content.contains(string) {
                 running_text.insert((family, level));

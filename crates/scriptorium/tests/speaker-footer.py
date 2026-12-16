@@ -48,6 +48,12 @@ def main():
             cwd=root, check=True,
         )
         verify(root / "speaker.pdf", headings, args.crops)
+        subprocess.run(
+            [args.binary.resolve(), "render", fixture.name, "--no-execute", "--html"],
+            cwd=root, check=True,
+        )
+        html = (root / "speaker.html").read_text(encoding="utf-8")
+        assert 'lang="" aria-hidden="true"' not in html
 
 
 if __name__ == "__main__":

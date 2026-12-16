@@ -102,7 +102,7 @@ pub struct Publication {
 
 impl Publication {
     pub fn html(&self) -> Result<String> {
-        render::document(self, &self.theme.css)
+        render::document(self, &self.theme.css, false)
     }
 
     /// Build print HTML with theme URLs usable from the publication asset base.
@@ -112,7 +112,7 @@ impl Publication {
             :where(p){overflow-wrap:anywhere}
             pre.hl,pre.hl code,.hl pre,.hl pre code,pre.output,.checkpoint pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;hyphens:none}
             .checkpoint pre{font-family:var(--mono-font),monospace;font-size:7.5pt;line-height:1.45}");
-        let mut document = render::document(self, &css)?;
+        let mut document = render::document(self, &css, true)?;
         let headings: BTreeMap<_, _> = self
             .blocks
             .iter()
