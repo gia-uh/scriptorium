@@ -27,6 +27,11 @@ def slides(binary, root):
         "right": f'<div style="white-space:nowrap">{line}</div>',
         "left": '<div style="position:relative;left:-30mm">Edge probe</div>',
         "vertical": "\n".join(f"- Entry {i}" for i in range(1, 21)),
+        "top": '<div style="position:relative;top:-100mm">Hidden line</div>',
+        "top-partial": (
+            '<div style="position:relative;top:-30mm"><div>Hidden line</div>'
+            '<div style="margin-top:34mm">Visible line</div></div>'
+        ),
         "fit": '<div style="white-space:nowrap">START Alpha Bravo END</div>',
     }
     for name, body in cases.items():
@@ -35,17 +40,25 @@ def slides(binary, root):
             encoding="utf-8",
         )
         log = render(binary, root, f"{name}.md")
-        warning = "slide 2 overflows its fixed content area; shorten its content"
+        warning = (
+            "slide 2 overflows its fixed content area; shorten its content "
+            "or move some of it to a new authored slide"
+        )
         with fitz.open(root / f"{name}.pdf") as pdf:
             assert len(pdf) == 2, (name, len(pdf))
+            assert all(page.rect == fitz.Rect(0, 0, 720, 405) for page in pdf), name
+            assert "Limits" in pdf[0].get_text(), name
             page = pdf[1]
-            assert page.rect == fitz.Rect(0, 0, 720, 405), (name, page.rect)
             text = page.get_text()
             assert "Fixed frame" in text and "2 / 2" in text, (name, text)
             if name in ("fit", "right"):
                 assert "START Alpha Bravo" in text, (name, text)
                 assert ("END" in text) == (name == "fit"), (name, text)
+            if name in ("top", "top-partial"):
+                assert "Hidden line" not in text, (name, text)
+                assert ("Visible line" in text) == (name == "top-partial"), (name, text)
         assert log.count(warning) == (name != "fit"), (name, log)
+        assert log.count("overflows its fixed content area") == log.count(warning), (name, log)
         print(f"PASS slide {name}", flush=True)
 
 

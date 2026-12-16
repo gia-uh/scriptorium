@@ -242,6 +242,7 @@ fn fixed_frame_warnings(
     layout: &umbruch::engine::LayoutResult,
 ) -> Result<Vec<String>, umbruch::engine::Error> {
     use umbruch::layout::query::QueryOptions;
+    const EDGE_TOLERANCE: f64 = 0.5;
     let frames = layout.query(
         "[data-fixed-frame]",
         &QueryOptions {
@@ -266,8 +267,8 @@ fn fixed_frame_warnings(
         let page = bounds["page"].as_u64();
         let left = bounds["x"].as_f64().unwrap_or_default();
         let right = left + bounds["width"].as_f64().unwrap_or_default();
-        let bottom = bounds["y"].as_f64().unwrap_or_default()
-            + bounds["height"].as_f64().unwrap_or_default();
+        let top = bounds["y"].as_f64().unwrap_or_default();
+        let bottom = top + bounds["height"].as_f64().unwrap_or_default();
         let children = layout.query(
             &format!("[data-fixed-frame='{number}'] *"),
             &QueryOptions {
@@ -286,12 +287,12 @@ fn fixed_frame_warnings(
             })
             .any(|fragment| {
                 let x = fragment["x"].as_f64().unwrap_or_default();
+                let y = fragment["y"].as_f64().unwrap_or_default();
                 fragment["page"].as_u64() != page
-                    || x < left - 0.5
-                    || x + fragment["width"].as_f64().unwrap_or_default() > right + 0.5
-                    || fragment["y"].as_f64().unwrap_or_default()
-                        + fragment["height"].as_f64().unwrap_or_default()
-                        > bottom + 0.5
+                    || x < left - EDGE_TOLERANCE
+                    || x + fragment["width"].as_f64().unwrap_or_default() > right + EDGE_TOLERANCE
+                    || y < top - EDGE_TOLERANCE
+                    || y + fragment["height"].as_f64().unwrap_or_default() > bottom + EDGE_TOLERANCE
             });
         if overflow {
             warnings.push(format!("slide {number} overflows its fixed content area; shorten its content or move some of it to a new authored slide"));
