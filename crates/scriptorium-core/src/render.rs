@@ -919,7 +919,17 @@ pub(crate) fn document(publication: &Publication, theme_css: &str) -> Result<Str
         .unit img,figure img{width:100%;height:auto;display:block}
         .syntax-comment{color:#64748b}.syntax-keyword,.syntax-storage{color:#7c3aed}
         .syntax-string{color:#15803d}.syntax-constant{color:#a16207}.syntax-function{color:#1d4ed8}");
-    let font = "font-family:var(--heading-font),sans-serif;font-size:7.5pt;color:var(--muted)";
+    let heading_family = "var(--heading-font),sans-serif";
+    let body_family = "var(--body-font),serif";
+    let font = format!("font-family:{heading_family};font-size:7.5pt;color:var(--muted)");
+    let mut running_text = std::collections::BTreeSet::new();
+    let mut register = |content: &str, family| {
+        for (string, level) in [("string(chapter", 1), ("string(section", 2)] {
+            if content.contains(string) {
+                running_text.insert((family, level));
+            }
+        }
+    };
     if !deck && let Some(masters) = masters {
         for (key, value) in masters {
             let name = scalar(key);
@@ -928,6 +938,7 @@ pub(crate) fn document(publication: &Publication, theme_css: &str) -> Result<Str
                 continue;
             }
             if value.get("furniture").and_then(Value::as_str) == Some("stamp") {
+                register("string(chapter,first)", heading_family);
                 css.push_str(&format!("@page{{@bottom-left{{content:string(chapter,first);{font};vertical-align:top;padding-top:3mm}}
                     @bottom-right{{content:counter(page);{font};vertical-align:top;padding-top:3mm}}}}"));
             }
@@ -935,6 +946,7 @@ pub(crate) fn document(publication: &Publication, theme_css: &str) -> Result<Str
                 for (key, side) in [("verso", "left"), ("recto", "right")] {
                     if let Some(text) = header.get(key).and_then(Value::as_str) {
                         let value = css_content(text, meta);
+                        register(&value, heading_family);
                         css.push_str(&format!("@page:{side}{{@top-{side}{{content:{value};{font};vertical-align:bottom;padding-bottom:3mm}}}}"));
                     }
                 }
@@ -953,7 +965,8 @@ pub(crate) fn document(publication: &Publication, theme_css: &str) -> Result<Str
             for slot in ["left", "center", "right"] {
                 if let Some(text) = config.get(slot).and_then(Value::as_str) {
                     let content = css_content(text, meta);
-                    css.push_str(&format!("@page{{@{side}-{slot}{{content:{content};font-family:var(--body-font),serif;font-size:9pt;color:var(--muted);vertical-align:{align};padding-{opposite}:4mm}}}}"));
+                    register(&content, body_family);
+                    css.push_str(&format!("@page{{@{side}-{slot}{{content:{content};font-family:{body_family};font-size:9pt;color:var(--muted);vertical-align:{align};padding-{opposite}:4mm}}}}"));
                 }
             }
         }
@@ -999,6 +1012,22 @@ pub(crate) fn document(publication: &Publication, theme_css: &str) -> Result<Str
         } else if !block.html.trim().is_empty() {
             let class = if block.keep { "unit keep" } else { "unit" };
             out.push_str(&format!("<div class=\"{class}\">{}</div>", block.html));
+        }
+    }
+    // Umbruch resolves margin faces before running strings are known. Register
+    // their glyphs in the same font and language context without painting text
+    // or reserving any space in the document.
+    for (family, level) in running_text {
+        let labels = publication.blocks.iter().filter_map(|block| {
+            let heading = block.heading.as_ref()?;
+            (heading.level == level).then_some(heading.label.as_str())
+        });
+        let text = labels.collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            out.push_str(&format!(
+                "<span lang=\"\" aria-hidden=\"true\" style=\"position:absolute;opacity:0;font-size:0;font-family:{family}\">{}</span>",
+                escape(&text)
+            ));
         }
     }
     out.push_str("</body></html>");
