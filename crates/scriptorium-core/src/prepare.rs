@@ -404,7 +404,9 @@ fn citations(prepared: &mut Prepared, meta: &Mapping, warnings: &mut Vec<String>
                 let back = if back.is_empty() {
                     String::new()
                 } else {
-                    format!(" ↩ {}", back.join(", "))
+                    // Isolate the generated symbol so glyph fallback cannot change
+                    // the font of the bibliography entry.
+                    format!(" <span>↩</span> {}", back.join(", "))
                 };
                 format!(
                     "{n}. <span id=\"cite-{n}\"></span>{}{back}",

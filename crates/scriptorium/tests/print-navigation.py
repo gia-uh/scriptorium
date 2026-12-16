@@ -121,11 +121,39 @@ Consult @chap-{other}.
             print(f"PASS chapter references {theme} {edition}", flush=True)
 
 
+def bibliography(binary, root):
+    (root / "bibliography.md").write_text("""---
+theme: formal
+title: Typeface probe
+bibliography:
+  sample: Synthetic bibliography entry.
+---
+
+# Body
+
+See the source [@sample].
+""", encoding="utf-8")
+    render(binary, root, "bibliography.md")
+    with fitz.open(root / "bibliography.pdf") as pdf:
+        traces = [
+            (page, span, "".join(chr(char[0]) for char in span["chars"]))
+            for page in pdf for span in page.get_texttrace()
+        ]
+        entry = [span for _, span, text in traces if "Synthetic bibliography entry." in text]
+        assert len(entry) == 1 and entry[0]["font"] == "LiberationSerif", entry
+        page, arrow, _ = next(trace for trace in traces if "↩" in trace[2])
+        assert all(glyph > 0 for code, glyph, _, _ in arrow["chars"] if code == ord("↩"))
+        links = [link for link in page.get_links() if link["kind"] == fitz.LINK_GOTO]
+        assert len(links) == 2, links
+        assert links[0]["to"].y > links[1]["to"].y, links
+    print("PASS bibliography font and links", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--output", type=Path, help="retain the generated test artifacts")
-    parser.add_argument("--case", choices=("slides", "chapters", "all"), default="all")
+    parser.add_argument("--case", choices=("slides", "chapters", "bibliography", "all"), default="all")
     parser.add_argument("--theme", choices=THEMES)
     args = parser.parse_args()
     binary = args.binary.resolve()
@@ -136,6 +164,8 @@ def main():
             slides(binary, root)
         if args.case in ("chapters", "all"):
             chapters(binary, root, (args.theme,) if args.theme else THEMES)
+        if args.case in ("bibliography", "all"):
+            bibliography(binary, root)
 
 
 if __name__ == "__main__":
