@@ -146,7 +146,10 @@ See the source [@sample].
         links = [link for link in page.get_links() if link["kind"] == fitz.LINK_GOTO]
         assert len(links) == 2, links
         assert links[0]["to"].y > links[1]["to"].y, links
-    print("PASS bibliography font and links", flush=True)
+    render(binary, root, "bibliography.md", "--html")
+    html = (root / "bibliography.html").read_text()
+    assert 'Synthetic bibliography entry. ↩ <a class="cite-back"' in html
+    print("PASS bibliography font, links and ordinary HTML", flush=True)
 
 
 def main():

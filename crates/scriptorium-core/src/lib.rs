@@ -119,18 +119,32 @@ impl Publication {
             .filter_map(|block| block.heading.as_ref())
             .map(|heading| (heading.id.as_str(), heading.label.as_str()))
             .collect();
-        let labels: Vec<_> = html::start_tags(&document)
+        let edits: Vec<_> = html::start_tags(&document)
             .filter_map(|tag| {
                 let name = html::text(&tag.name);
-                if !matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
-                    return None;
+                let start = tag.span.start;
+                if matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+                    let label = headings.get(html::attr(&tag, b"id")?)?;
+                    let position = start + 1 + name.len();
+                    return Some((
+                        position..position,
+                        format!(" data-outline-label=\"{}\"", escape(label)),
+                    ));
                 }
-                let label = headings.get(html::attr(&tag, b"id")?)?;
-                Some((tag.span.start + 1 + name.len(), escape(label)))
+                // A missing glyph in the generated arrow must not change the
+                // font of the whole bibliography entry in the PDF.
+                if name == "a"
+                    && html::attr(&tag, b"class") == Some("cite-back")
+                    && html::attr(&tag, b"href")?.starts_with("#citeref-")
+                {
+                    let preceding = document[..start].strip_suffix(" ↩ ")?;
+                    return Some((preceding.len()..start, " <span>↩</span> ".into()));
+                }
+                None
             })
             .collect();
-        for (position, label) in labels.into_iter().rev() {
-            document.insert_str(position, &format!(" data-outline-label=\"{label}\""));
+        for (range, replacement) in edits.into_iter().rev() {
+            document.replace_range(range, &replacement);
         }
         Ok(document)
     }
