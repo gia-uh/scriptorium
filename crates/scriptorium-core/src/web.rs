@@ -456,8 +456,7 @@ pub fn build(publication: &Publication, spec: &Value, reader: bool, files: Files
     let version = if reader {
         Some(book(publication, spec, &mut files)?)
     } else {
-        docs(publication, spec, &mut files)?;
-        None
+        docs(publication, spec, &mut files)?
     };
     Ok(Site { files, version })
 }
@@ -676,7 +675,7 @@ struct Page {
     heading_id: Option<String>,
 }
 
-fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<()> {
+fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Option<String>> {
     let images = Images::new(spec, false)?;
     let mut pages = Vec::new();
     let mut slugs = BTreeSet::from(["index".to_owned(), "404".to_owned()]);
@@ -998,7 +997,7 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<()
         sitemap.push_str("</urlset>");
         files.insert("sitemap.xml".into(), sitemap.into_bytes());
     }
-    Ok(())
+    Ok((!version.is_empty()).then_some(version))
 }
 
 fn heading_anchors(mut fragment: String) -> String {

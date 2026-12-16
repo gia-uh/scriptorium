@@ -57,15 +57,18 @@ print("second")
         r#"
 vars: {piece: paddle, title: A book}
 files: ["chapters/-First 'round$.md", chapters/Second.md]
+timeline: []
+timeline-group: year
 outputs:
   examples: {format: tangle, checkpoints: true}
   print: {format: pdf}
   reader: {format: html, vars: {piece: decoy}}
-  docs: {format: docs, repo-url: 'https://github.com/example/project/tree/main/docs', edit-path: 'manual'}
+  docs: {format: docs, repo-url: 'https://github.com/example/project/tree/main/docs', edit-path: 'manual', version: '1'}
 "#,
     )
     .unwrap();
-    cli(root, &["build", manifest, "--no-execute"], 0);
+    let built = cli(root, &["build", manifest, "--no-execute"], 0);
+    assert!(String::from_utf8_lossy(&built.stdout).contains(", version 1"));
     assert!(
         fs::read(root.join("print.pdf"))
             .unwrap()

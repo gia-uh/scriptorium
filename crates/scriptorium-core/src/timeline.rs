@@ -203,6 +203,7 @@ pub(crate) fn prepare(
     let definitions = match spec {
         Some(Value::String(path)) => source::yaml(&source::read(&input.asset_base.join(path))?)?,
         Some(Value::Mapping(map)) => map.clone(),
+        Some(Value::Sequence(entries)) if entries.is_empty() => Mapping::new(),
         Some(_) => return Err("timeline: expected a mapping or path".into()),
         None => Mapping::new(),
     };
