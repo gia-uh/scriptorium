@@ -36,6 +36,7 @@ jobs:
       - run: python3 -m pip install pymupdf==1.26.5
       - run: python3 examples/pdf-consumer/check.py
       - run: python3 crates/scriptorium/tests/speaker-footer.py target/debug/scriptorium
+      - run: python3 crates/scriptorium/tests/print-navigation.py target/debug/scriptorium
   native-core:
     runs-on: ubuntu-latest
     env:
