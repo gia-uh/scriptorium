@@ -61,7 +61,7 @@ outputs:
   examples: {format: tangle, checkpoints: true}
   print: {format: pdf}
   reader: {format: html, vars: {piece: decoy}}
-  docs: {format: docs}
+  docs: {format: docs, repo-url: 'https://github.com/example/project/tree/main/docs', edit-path: 'manual'}
 "#,
     )
     .unwrap();
@@ -83,6 +83,9 @@ outputs:
             b"print(\"second\")\n"
         );
     }
+    let docs = fs::read_to_string(root.join("docs/first.html")).unwrap();
+    assert!(docs.contains("data-github=\"example/project\""));
+    assert!(docs.contains("/example/project/edit/HEAD/manual/chapters/-First%20&#x27;round$.md"));
     let chapter = fs::read_to_string(root.join("reader/chapters/001.html")).unwrap();
     assert!(chapter.contains("downloads/0/court.py"));
     assert!(!chapter.contains("downloads/1/bench.py"));

@@ -110,7 +110,8 @@ impl Publication {
         let mut css = theme::print_css(&self.theme, &self.input.asset_base)?;
         css.push_str("\n:where([data-outline-label]){bookmark-label:attr(data-outline-label)}
             :where(p){overflow-wrap:anywhere}
-            pre.hl,pre.hl code,.hl pre,.hl pre code,pre.output,.checkpoint pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;hyphens:none}");
+            pre.hl,pre.hl code,.hl pre,.hl pre code,pre.output,.checkpoint pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;hyphens:none}
+            .checkpoint pre{font-family:var(--mono-font),monospace;font-size:7.5pt;line-height:1.45}");
         let mut document = render::document(self, &css)?;
         let headings: BTreeMap<_, _> = self
             .blocks

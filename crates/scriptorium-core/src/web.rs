@@ -822,9 +822,9 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<()
         format!("<link rel=\"icon\" href=\"{}\">", escape(&path))
     });
     let version = docs_version(spec, &publication.input.asset_base);
-    let repo = spec["repo-url"].as_str().map_or_else(String::new, |url| {
-        format!("<a class=\"repo\" href=\"{}\">Source</a>", escape(url))
-    });
+    let repo = spec["repo-url"]
+        .as_str()
+        .map_or_else(String::new, repo_widget);
     // A heading-only part is a navigation label. Retain its fragment on the
     // next route so inbound links to it still land at the right boundary.
     for index in 0..pages.len() {
@@ -896,6 +896,18 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<()
         let title = escape(title);
         let footer = escape(spec["footer"].as_str().unwrap_or(""));
         let version = escape(&version);
+        let date = page
+            .source
+            .and_then(|source| {
+                let path = source_path(publication, source)?;
+                git(
+                    &publication.input.asset_base,
+                    &["log", "-1", "--format=%cs", "--", &path],
+                )
+                .filter(|date| !date.is_empty())
+                .map(|date| format!("<span>Last updated {}</span>", escape(&date)))
+            })
+            .unwrap_or_default();
         let edit = page
             .source
             .and_then(|source| edit_link(publication, spec, source))
@@ -905,11 +917,31 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<()
                     escape(&url)
                 )
             });
+        let head = if let Some(base) = publication
+            .metadata
+            .get("base-url")
+            .and_then(Value::as_str)
+            .filter(|base| !base.is_empty())
+        {
+            let base = format!("{}/", base.trim_end_matches('/'));
+            let relative = if page.slug == "index" {
+                String::new()
+            } else {
+                format!("{}.html", page.slug)
+            };
+            let url = url::Url::parse(&base)?.join(&relative)?;
+            let url = escape(url.as_str());
+            format!(
+                "<link rel=\"canonical\" href=\"{url}\"><meta property=\"og:url\" content=\"{url}\">"
+            )
+        } else {
+            String::new()
+        };
         let document = format!(
             r#"<!doctype html>
 <html lang="{}" data-scheme-default="{}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{page_title}</title>{icon}<link rel="stylesheet" href="docs.css">
+<title>{page_title}</title><meta property="og:title" content="{page_title}"><meta property="og:type" content="website">{head}{icon}<link rel="stylesheet" href="docs.css">
 <script>(()=>{{const d=document.documentElement;let mode=d.dataset.schemeDefault;try{{mode=localStorage.getItem('scriptorium-scheme')||mode}}catch{{}}d.dataset.schemeMode=mode;d.dataset.scheme=mode==='auto'?(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'):mode}})()</script>
 <script src="docs.js" defer></script>{scripts}</head>
 <body class="{body_classes}" data-copy="Copy" data-copied="Copied" style="--docs-output-label: 'Output'">
@@ -918,7 +950,7 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<()
 <div class="search"><input type="search" placeholder="Search" aria-label="Search" autocomplete="off"><div class="search-results" data-none="No results" hidden></div></div>
 <button class="scheme" type="button" aria-label="Color scheme"></button>{repo}</header>
 <div class="layout"><nav class="sidebar" aria-label="Contents"><ul>{navigation}</ul></nav>
-<main>{body}<footer class="page-foot">{edit}<span class="site-footer">{footer}</span></footer><nav class="pager">{pager}</nav></main>{outline}</div>
+<main>{body}<footer class="page-foot"><span>{date} {edit}</span><span class="site-footer">{footer}</span></footer><nav class="pager">{pager}</nav></main>{outline}</div>
 </body></html>"#,
             escape(lang),
             escape(scheme)
@@ -1066,36 +1098,70 @@ fn docs_version(spec: &Value, base: &Path) -> String {
     }
 }
 
-fn edit_link(publication: &Publication, spec: &Value, source: usize) -> Option<String> {
-    let repo = url::Url::parse(spec["repo-url"].as_str()?).ok()?;
-    let mut parts = repo.path_segments()?;
-    let owner = parts.next()?;
-    let name = parts.next()?;
-    let branch = match parts.next() {
-        Some("tree") => parts.next().unwrap_or("HEAD"),
-        _ => "HEAD",
-    };
+fn source_path(publication: &Publication, source: usize) -> Option<String> {
     let path = publication.input.sources[source]
         .path
         .strip_prefix(&publication.input.asset_base)
         .ok()?;
-    let path = path.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
-    let prefix = spec["edit-path"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| {
-            git(
-                &publication.input.asset_base,
-                &["rev-parse", "--show-prefix"],
-            )
-        })
-        .unwrap_or_default();
-    let mode = if repo.host_str() == Some("github.com") {
-        "edit"
-    } else {
-        "-/edit"
+    Some(path.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"))
+}
+
+fn repository(url: &url::Url) -> Option<String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let mut parts = url.path_segments()?;
+    let owner = parts.next().filter(|part| !part.is_empty())?;
+    let name = parts.next().filter(|part| !part.is_empty())?;
+    Some(format!(
+        "{owner}/{}",
+        name.strip_suffix(".git").unwrap_or(name)
+    ))
+}
+
+fn repo_widget(address: &str) -> String {
+    let Ok(repo) = url::Url::parse(address) else {
+        return String::new();
     };
-    repo.join(&format!("/{owner}/{name}/{mode}/{branch}/{prefix}{path}"))
-        .ok()
-        .map(|url| url.to_string())
+    if !matches!(repo.scheme(), "http" | "https") {
+        return String::new();
+    }
+    let slug = repository(&repo);
+    let api = match (repo.host_str(), slug.as_deref()) {
+        (Some("github.com" | "www.github.com"), Some(slug)) => {
+            format!(" data-github=\"{}\"", escape(slug))
+        }
+        _ => String::new(),
+    };
+    let label = escape(slug.as_deref().unwrap_or(address));
+    format!(
+        "<a class=\"source repo\" href=\"{}\" title=\"Source\"{api}><span class=\"repo-name\">{label}<small class=\"repo-facts\" hidden></small></span></a>",
+        escape(address)
+    )
+}
+
+fn edit_link(publication: &Publication, spec: &Value, source: usize) -> Option<String> {
+    let repo = url::Url::parse(spec["repo-url"].as_str()?).ok()?;
+    let slug = repository(&repo)?;
+    let path = source_path(publication, source)?;
+    let prefix = spec["edit-path"].as_str().map(str::to_owned).or_else(|| {
+        git(
+            &publication.input.asset_base,
+            &["rev-parse", "--show-prefix"],
+        )
+    })?;
+    let mode = match repo.host_str()? {
+        "github.com" | "www.github.com" => "edit",
+        "gitlab.com" | "www.gitlab.com" => "-/edit",
+        _ => return None,
+    };
+    let path = format!("{}/{path}", prefix.trim_matches('/'));
+    let path = path.trim_start_matches('/');
+    let mut address = repo.join(&format!("/{slug}/{mode}/HEAD/")).ok()?;
+    address
+        .path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .extend(path.split('/'));
+    Some(address.to_string())
 }
