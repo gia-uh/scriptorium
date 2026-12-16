@@ -157,3 +157,141 @@ fn filters_and_formats_resolve_paths_before_rendering() {
     );
     assert!(root.join("project/chapter/sw.js").is_file());
 }
+
+#[test]
+fn docs_index_uses_first_project_file_for_edit_link_and_date() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .env("GIT_AUTHOR_DATE", "2024-06-07T12:00:00Z")
+                .env("GIT_COMMITTER_DATE", "2024-06-07T12:00:00Z")
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    fs::write(root.join("first.md"), "# First\n\nFirst body.").unwrap();
+    fs::write(root.join("second.md"), "# Second\n\nSecond body.").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "first.md"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "Add first chapter",
+    ]);
+
+    for (files, repo, edit, prefix) in [
+        ("first.md", "github.com", "edit", "/guide/"),
+        ("first.md, second.md", "gitlab.com", "-/edit", "manual/"),
+    ] {
+        if repo == "gitlab.com" {
+            fs::write(root.join("first.md"), "Preamble.\n\n# First\n\nFirst body.").unwrap();
+        }
+        fs::write(
+            root.join("project.yaml"),
+            format!(
+                "files: [{files}]\noutputs:\n  site: {{format: docs, repo-url: 'https://{repo}/example/project', edit-path: '{prefix}'}}\n"
+            ),
+        )
+        .unwrap();
+        cli(
+            root,
+            &["render", "project.yaml", "--only", "site", "--no-execute"],
+            0,
+        );
+        let link = format!(
+            "https://{repo}/example/project/{edit}/HEAD/{}",
+            prefix.trim_start_matches('/')
+        );
+        for page in ["index", "first"] {
+            let html = fs::read_to_string(root.join(format!("site/{page}.html"))).unwrap();
+            assert!(html.contains(&format!("{link}first.md")));
+            assert!(html.contains("Last updated 2024-06-07"));
+            assert_eq!(
+                html.contains("Preamble."),
+                page == "index" && repo == "gitlab.com"
+            );
+        }
+        if repo == "gitlab.com" {
+            let html = fs::read_to_string(root.join("site/second.html")).unwrap();
+            assert!(html.contains(&format!("{link}second.md")));
+            assert!(!html.contains("Last updated 2024-06-07"));
+        }
+    }
+
+    fs::write(
+        root.join("project.yaml"),
+        "files: [first.md]\noutputs:\n  plain: {format: docs}\n",
+    )
+    .unwrap();
+    cli(root, &["render", "project.yaml", "--no-execute"], 0);
+    let html = fs::read_to_string(root.join("plain/index.html")).unwrap();
+    assert!(!html.contains("Edit this page"));
+    assert!(html.contains("Last updated 2024-06-07"));
+}
+
+#[test]
+fn unsupported_timeline_metadata_warns_without_losing_inline_events() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    fs::write(
+        root.join("first.md"),
+        "# First\n\n[>2022: Beta] and [>2021: Alpha].\n\n::: timeline\n:::\n",
+    )
+    .unwrap();
+    let mapping = "third: {date: 2023, label: Gamma, unmarked: true}";
+    fs::write(root.join("events.yaml"), mapping).unwrap();
+    let warning = "`timeline:` is neither a mapping nor a path to one";
+    for (edition, metadata, warns, gamma) in [
+        ("scalar", "timeline: 42".to_owned(), true, false),
+        ("list", "timeline: [unexpected]".to_owned(), true, false),
+        ("bool", "timeline: true".to_owned(), true, false),
+        ("absent", String::new(), false, false),
+        ("empty", "timeline: {}".to_owned(), false, false),
+        ("mapping", format!("timeline: {{{mapping}}}"), false, true),
+        ("path", "timeline: events.yaml".to_owned(), false, true),
+    ] {
+        fs::write(
+            root.join("project.yaml"),
+            format!("files: [first.md]\n{metadata}\noutputs:\n  {edition}: {{format: docs}}\n"),
+        )
+        .unwrap();
+        let output = cli(root, &["render", "project.yaml", "--no-execute"], 0);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).contains(warning),
+            warns
+        );
+        let route = root.join(edition);
+        assert!(route.join("index.html").is_file());
+        assert!(route.join("404.html").is_file());
+        let html = fs::read_to_string(route.join("first.html")).unwrap();
+        assert!(html.contains("<strong>2021</strong>"));
+        assert!(html.contains("<strong>2022</strong>"));
+        assert_eq!(html.contains("Gamma"), gamma);
+    }
+
+    fs::write(
+        root.join("first.md"),
+        "::: timeline\n:::\n\n::: timeline\n:::\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("project.yaml"),
+        "files: [first.md]\ntimeline: 42\noutputs:\n  invalid: {format: docs}\n",
+    )
+    .unwrap();
+    let output = cli(root, &["render", "project.yaml", "--no-execute"], 2);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("multiple timeline placeholders"));
+    assert!(!root.join("invalid").exists());
+}

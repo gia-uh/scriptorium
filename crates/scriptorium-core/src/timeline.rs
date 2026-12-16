@@ -192,7 +192,14 @@ pub(crate) fn prepare(
     warnings: &mut Vec<String>,
 ) -> Result<()> {
     let group = meta.get("timeline-group").filter(|v| !v.is_null());
-    let spec = meta.get("timeline").filter(|v| !v.is_null());
+    let spec = meta.get("timeline").filter(|value| match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(path) => !path.is_empty(),
+        Value::Sequence(entries) => !entries.is_empty(),
+        Value::Mapping(entries) => !entries.is_empty(),
+        _ => true,
+    });
     let placeholders = prepared.spans(&OPEN);
     if placeholders.len() > 1 {
         return Err("multiple timeline placeholders".into());
@@ -203,8 +210,10 @@ pub(crate) fn prepare(
     let definitions = match spec {
         Some(Value::String(path)) => source::yaml(&source::read(&input.asset_base.join(path))?)?,
         Some(Value::Mapping(map)) => map.clone(),
-        Some(Value::Sequence(entries)) if entries.is_empty() => Mapping::new(),
-        Some(_) => return Err("timeline: expected a mapping or path".into()),
+        Some(_) => {
+            warnings.push("`timeline:` is neither a mapping nor a path to one".into());
+            Mapping::new()
+        }
         None => Mapping::new(),
     };
     let mut declared = BTreeMap::new();

@@ -709,6 +709,17 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Op
     let scripts = script_tags(publication, spec, files)?;
     let mut search = Vec::new();
     let mut owners = BTreeMap::new();
+    let index_source = publication.input.sources.first().filter(|_| {
+        matches!(
+            publication
+                .input
+                .path
+                .extension()
+                .and_then(|ext| ext.to_str()),
+            Some("yaml" | "yml")
+        )
+    });
+    let index_source = index_source.map(|source| source.occurrence);
     let groups = chunks(&publication.blocks, 1);
     for (index, group) in groups.iter().enumerate() {
         let heading = group
@@ -722,7 +733,7 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Op
                 body: String::new(),
                 outline: String::new(),
                 listed: true,
-                source: None,
+                source: index_source,
                 part: false,
                 route: true,
                 heading_id: None,
@@ -804,11 +815,15 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Op
         pages.push(Page {
             slug,
             title: page_title.into(),
-            source: group
-                .iter()
-                .find(|block| block.heading.is_some())
-                .and_then(|block| block.origin.as_ref())
-                .map(|origin| origin.occurrence),
+            source: if heading.is_none() && index_source.is_some() {
+                index_source
+            } else {
+                group
+                    .iter()
+                    .find(|block| block.heading.is_some())
+                    .and_then(|block| block.origin.as_ref())
+                    .map(|origin| origin.occurrence)
+            },
             body: section(counters, "chapter", &fragment),
             outline,
             part,
