@@ -264,6 +264,8 @@ fn fixed_frame_warnings(
             continue;
         };
         let page = bounds["page"].as_u64();
+        let left = bounds["x"].as_f64().unwrap_or_default();
+        let right = left + bounds["width"].as_f64().unwrap_or_default();
         let bottom = bounds["y"].as_f64().unwrap_or_default()
             + bounds["height"].as_f64().unwrap_or_default();
         let children = layout.query(
@@ -283,7 +285,10 @@ fn fixed_frame_warnings(
                     .chain(child["fragments"].as_array().into_iter().flatten())
             })
             .any(|fragment| {
+                let x = fragment["x"].as_f64().unwrap_or_default();
                 fragment["page"].as_u64() != page
+                    || x < left - 0.5
+                    || x + fragment["width"].as_f64().unwrap_or_default() > right + 0.5
                     || fragment["y"].as_f64().unwrap_or_default()
                         + fragment["height"].as_f64().unwrap_or_default()
                         > bottom + 0.5
