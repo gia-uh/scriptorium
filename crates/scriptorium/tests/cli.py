@@ -23,6 +23,33 @@ def invoke(binary, root, *args, status=0):
     return proc
 
 
+def render_status(binary, root, oracle=None):
+    cases = (
+        (("missing.md",), 1, "missing.md"),
+        (("missing.md", "--html"), 1, "missing.md"),
+        (("missing.yaml",), 1, "missing.yaml"),
+        (("bad-chapter.yaml",), 1, "missing-chapter.md"),
+        (("paper.md", "--format", "invalid"), 2, "format"),
+        (("project.yaml", "--only", "absent"), 2, "absent"),
+        (("project.yaml", "-o", "override"), 2, "output"),
+    )
+    fixture(root, "bad-chapter.yaml", "files: [missing-chapter.md]\n")
+    fixture(root, "paper.md", "# Paper\n")
+    fixture(root, "project.yaml", """
+files: [paper.md]
+outputs:
+  print: {format: pdf}
+  reader: {format: html}
+""")
+    before = {path.name: path.read_bytes() for path in root.iterdir()}
+    for arguments, status, diagnostic in cases:
+        for runner in (binary, oracle) if oracle else (binary,):
+            result = invoke(runner, root, "render", *arguments, status=status)
+            assert not result.stdout and diagnostic in result.stderr, result
+            assert {path.name: path.read_bytes() for path in root.iterdir()} == before
+
+
+
 def tangle(binary, root):
     fixture(root, "Chapter 2.md", """```python {export=court.py}
 print("{{piece}}")
@@ -502,6 +529,7 @@ Image()
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--oracle", type=lambda p: Path(p).resolve())
     args = parser.parse_args()
     checks = (
         tangle, invalid, checkpoint_boundaries, checkpoint_descriptions,
@@ -510,7 +538,9 @@ def main():
     for check in checks:
         with tempfile.TemporaryDirectory() as directory:
             check(args.binary.resolve(), Path(directory))
-    print(f"{len(checks)} CLI regression groups passed")
+    with tempfile.TemporaryDirectory() as directory:
+        render_status(args.binary.resolve(), Path(directory), args.oracle)
+    print(f"{len(checks) + 1} CLI regression groups passed")
 
 
 if __name__ == "__main__":

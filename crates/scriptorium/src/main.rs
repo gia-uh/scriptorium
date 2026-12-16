@@ -2,7 +2,7 @@ mod checkpoint;
 mod edition;
 
 use scriptorium_core::{
-    Input, Result,
+    Input, Result, SourceIoError,
     tangle::{self, Outcome, Selection},
 };
 use std::{path::PathBuf, process::ExitCode};
@@ -115,7 +115,14 @@ fn run() -> Result<u8> {
         return Err("--list-checkpoints accepts neither --test nor -d".into());
     }
     let source = source.ok_or("missing input")?;
-    let input = Input::load(&source)?;
+    let input = match Input::load(&source) {
+        Ok(input) => input,
+        Err(error) if error.is::<SourceIoError>() => {
+            eprintln!("{error}");
+            return Ok(1);
+        }
+        Err(error) => return Err(error),
+    };
     let project = matches!(
         source.extension().and_then(|ext| ext.to_str()),
         Some("yaml" | "yml")

@@ -39,16 +39,41 @@ pub struct Input {
     pub theme: String,
 }
 
+/// An I/O failure while locating or reading an input document.
+#[derive(Debug)]
+pub struct SourceIoError {
+    path: PathBuf,
+    error: std::io::Error,
+}
+
+impl std::fmt::Display for SourceIoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.error)
+    }
+}
+
+impl std::error::Error for SourceIoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+fn source_error(path: &Path, error: std::io::Error) -> SourceIoError {
+    SourceIoError {
+        path: path.to_owned(),
+        error,
+    }
+}
+
 pub(crate) fn read(path: &Path) -> Result<String> {
     Ok(fs::read_to_string(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
+        .map_err(|e| source_error(path, e))?
         .replace("\r\n", "\n")
         .replace('\r', "\n"))
 }
 
 fn resolve(path: &Path) -> Result<PathBuf> {
-    path.canonicalize()
-        .map_err(|e| format!("{}: {e}", path.display()).into())
+    Ok(path.canonicalize().map_err(|e| source_error(path, e))?)
 }
 
 pub(crate) fn yaml(text: &str) -> Result<Mapping> {

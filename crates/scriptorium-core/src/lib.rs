@@ -17,7 +17,7 @@ pub mod web;
 pub use execute::Execution;
 pub use publication::{Counters, Target, Unit};
 pub use scan::Code;
-pub use source::{Input, Origin, Source};
+pub use source::{Input, Origin, Source, SourceIoError};
 pub use theme::{Theme, template};
 
 use serde_yaml::{Mapping, Value};
