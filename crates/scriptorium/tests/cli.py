@@ -176,6 +176,77 @@ def checkpoint_boundaries(binary, root):
             assert (root / "output/court.py").read_bytes() == b"print(1)\n"
 
 
+def checkpoint_descriptions(binary, root):
+    source = fixture(root, "chapter.md", "::: checkpoint bad\n::: note\nx\n:::\n:::\n")
+    proc = invoke(binary, root, "tangle", "--list-checkpoints", source, status=2)
+    assert "chapter.md:1:" in proc.stderr and not proc.stdout
+
+    early = "```python {export=court.py}\nprint(1)\n```\n\n::: checkpoint early\n:::\n\n"
+    manifest = fixture(root, "project.yaml", """files: [chapter.md]
+outputs:
+  examples: {format: tangle, dir: output, checkpoints: true}
+  plain: {format: tangle, dir: output}
+""")
+    for body in (
+        "::: note\nx\n:::\n",
+        "A paragraph.\n::: callout\nx\n:::\n",
+        "::: checkpoint inner\n:::\n",
+        "::: newpage\n:::\n",
+        "First paragraph.\n\nSecond paragraph.\n",
+        "```text\nexample\n```\n",
+        "    indented code\n",
+    ):
+        fixture(root, source.name, early + "::: checkpoint late\n" + body + ":::\n")
+        commands = []
+        for path, label in ((source, "early"), (manifest, "chapter/early")):
+            proc = invoke(binary, root, "tangle", "--list-checkpoints", path, status=2)
+            assert "chapter.md:8:" in proc.stderr and not proc.stdout
+            for options in (("--checkpoint", label), ("--all-checkpoints",), (), ("--test",)):
+                commands.append(("tangle", *options, "-d", "output", path))
+        for verb in ("build", "render"):
+            for name in ("examples", "plain"):
+                commands.append((verb, manifest, "--only", name, "--no-execute"))
+        output = root / "output"
+        for args in commands:
+            proc = invoke(binary, root, *args, status=2)
+            assert "chapter.md:8:" in proc.stderr and not proc.stdout
+            assert not output.exists()
+        sentinels = {
+            "court.py", "early/court.py", "chapter/court.py", "chapter/early/court.py",
+            "neighbor.txt",
+        }
+        for name in sentinels:
+            fixture(root, f"output/{name}", "sentinel\n")
+        before = {p.relative_to(output): p.stat().st_mtime_ns for p in output.rglob("*")}
+        for args in commands:
+            proc = invoke(binary, root, *args, status=2)
+            assert "chapter.md:8:" in proc.stderr and not proc.stdout
+            assert {p.relative_to(output): p.stat().st_mtime_ns for p in output.rglob("*")} == before
+            assert all((output / name).read_bytes() == b"sentinel\n" for name in sentinels)
+        for name in sentinels:
+            (output / name).unlink()
+        for name in ("chapter/early", "chapter", "early"):
+            (output / name).rmdir()
+        output.rmdir()
+
+    positive = """::: checkpoint formatted
+**Bold** and [a link](https://example.org), with `::: note`.
+A multiline `literal
+::: callout
+:::
+example`.
+:::
+"""
+    fixture(root, source.name, early + positive)
+    proc = invoke(binary, root, "tangle", "--list-checkpoints", source)
+    assert proc.stdout == "early\nformatted\n"
+    invoke(binary, root, "tangle", "--checkpoint", "formatted", "-d", "output", source)
+    assert (root / "output/court.py").read_bytes() == b"print(1)\n"
+    invoke(binary, root, "build", manifest, "--only", "examples")
+    for path in ("chapter/court.py", "chapter/early/court.py", "chapter/formatted/court.py"):
+        assert (root / "output" / path).read_bytes() == b"print(1)\n"
+
+
 def checkpoint_arguments(binary, root):
     source = '```python {export=court.py}\nprint("{{piece}}")\n```\n\n::: checkpoint serve\n:::\n'
     fixture(root, "Chapter 2.md", source)
@@ -432,7 +503,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
-    checks = (tangle, invalid, checkpoint_boundaries, checkpoint_arguments, execute, isolation)
+    checks = (
+        tangle, invalid, checkpoint_boundaries, checkpoint_descriptions,
+        checkpoint_arguments, execute, isolation,
+    )
     for check in checks:
         with tempfile.TemporaryDirectory() as directory:
             check(args.binary.resolve(), Path(directory))

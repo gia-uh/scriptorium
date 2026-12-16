@@ -89,8 +89,17 @@ pub fn checkpoints(input: &Input) -> Result<Vec<Checkpoint>> {
 
 fn inline_description(description: &str) -> bool {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-    if description.is_empty() {
+    if description.trim().is_empty() {
         return true;
+    }
+    // CommonMark can treat component lines as part of a paragraph.
+    let (nested_marker, literals) = scan::checkpoint_context(description);
+    if nested_marker.is_some()
+        || scan::scan_with_literals(description, &literals)
+            .iter()
+            .any(|node| !matches!(node.kind, Kind::Markdown(_)))
+    {
+        return false;
     }
     let mut events = Parser::new(description);
     if !matches!(events.next(), Some(Event::Start(Tag::Paragraph))) {
@@ -182,12 +191,11 @@ fn scan_chapter(
                 let loc = location(input, &origin);
                 let label = LABEL.captures(info).map(|c| c[1].to_owned());
                 let close = &text[body_at + body.len()..node.range.end];
-                let description = body.trim();
                 if nested
                     || label.is_none()
                     || close.trim_end_matches('\n').trim_end() != ":::"
                     || !text[node.range.start..].starts_with("::: ")
-                    || !inline_description(description)
+                    || !inline_description(body)
                 {
                     return Err(format!("{loc}: malformed or nested checkpoint").into());
                 }
@@ -203,7 +211,7 @@ fn scan_chapter(
                     label,
                     end: out.blocks.len(),
                     origin,
-                    description: description.into(),
+                    description: body.trim().into(),
                 });
             }
             Kind::Component(_, body, body_at) => {
