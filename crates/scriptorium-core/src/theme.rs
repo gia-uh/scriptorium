@@ -29,6 +29,10 @@ static PACKAGED: LazyLock<BTreeMap<PathBuf, Vec<u8>>> = LazyLock::new(|| {
         .collect()
 });
 
+pub(crate) fn browser_resource(path: &str) -> &'static str {
+    std::str::from_utf8(&PACKAGED[Path::new(path)]).expect("packaged browser asset must be UTF-8")
+}
+
 #[derive(Debug, Default)]
 pub struct Theme {
     pub css: String,
@@ -77,37 +81,81 @@ pub(crate) fn file_url(base: &Path, relative: &str) -> Result<Url> {
     Ok(parent.join(relative)?)
 }
 
-fn css_urls(css: &str, root: &Path, builtin: bool, deps: &mut Vec<PathBuf>) -> Result<String> {
+pub(crate) fn rewrite_urls(
+    css: &str,
+    mut transform: impl FnMut(&str) -> Result<Option<String>>,
+) -> Result<String> {
     let mut css_out = String::new();
     let mut cursor = 0;
-    for c in CSS_URL.captures_iter(css) {
-        let span = c.get(0).unwrap();
-        let url = c.iter().skip(1).flatten().next().unwrap().as_str().trim();
-        if external(url) {
-            continue;
+    for capture in CSS_URL.captures_iter(css) {
+        let span = capture.get(0).unwrap();
+        let url = capture
+            .iter()
+            .skip(1)
+            .flatten()
+            .next()
+            .unwrap()
+            .as_str()
+            .trim();
+        if let Some(replacement) = transform(url)? {
+            css_out.push_str(&css[cursor..span.start()]);
+            css_out.push_str(&format!("url('{}", replacement.replace('\'', "%27")));
+            css_out.push_str("')");
+            cursor = span.end();
         }
-        css_out.push_str(&css[cursor..span.start()]);
-        cursor = span.end();
-        if builtin {
+    }
+    css_out.push_str(&css[cursor..]);
+    Ok(css_out)
+}
+
+fn css_urls(css: &str, root: &Path, builtin: bool, deps: &mut Vec<PathBuf>) -> Result<String> {
+    rewrite_urls(css, |url| {
+        if external(url) {
+            return Ok(None);
+        }
+        let replacement = if builtin {
             let reference = root.join(url);
             let bytes = PACKAGED
                 .get(&reference)
                 .ok_or_else(|| format!("unknown packaged resource {}", reference.display()))?;
-            css_out.push_str(&format!(
-                "url('data:{};base64,{}')",
-                mime(url),
-                STANDARD.encode(bytes)
-            ));
+            format!("data:{};base64,{}", mime(url), STANDARD.encode(bytes))
         } else {
             let url = file_url(root, url)?;
             if let Ok(path) = url.to_file_path() {
                 deps.push(path);
             }
-            css_out.push_str(&format!("url('{url}')"));
+            url.to_string()
+        };
+        Ok(Some(replacement))
+    })
+}
+
+/// Turn theme file URLs into staged-root paths or embed resources from a selected external theme.
+pub(crate) fn print_css(theme: &Theme, base: &Path) -> Result<String> {
+    rewrite_urls(&theme.css, |url| {
+        if !url.starts_with("file:") {
+            return Ok(None);
         }
-    }
-    css_out.push_str(&css[cursor..]);
-    Ok(css_out)
+        let parsed = Url::parse(url)?;
+        let path = parsed
+            .to_file_path()
+            .map_err(|_| format!("invalid theme resource {url:?}"))?;
+        if let Ok(relative) = path.strip_prefix(base) {
+            let root = Url::from_directory_path(base).map_err(|_| "invalid print resource base")?;
+            if let Some(relative) = root.make_relative(&parsed) {
+                return Ok(Some(format!("/{relative}")));
+            }
+            return Err(format!("invalid staged theme path {}", relative.display()).into());
+        }
+        if !theme.dependencies.contains(&path) {
+            return Err(format!("unstaged theme resource {url:?}").into());
+        }
+        Ok(Some(format!(
+            "data:{};base64,{}",
+            mime(parsed.path()),
+            STANDARD.encode(fs::read(path)?)
+        )))
+    })
 }
 
 impl Theme {

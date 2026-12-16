@@ -9,7 +9,7 @@ use std::{
 };
 
 /// One occurrence in manifest order. Repeated paths retain separate ranges.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Source {
     pub path: PathBuf,
     pub directory: PathBuf,
@@ -26,7 +26,7 @@ pub struct Origin {
     pub last_line: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Input {
     pub path: PathBuf,
     pub asset_base: PathBuf,

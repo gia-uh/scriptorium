@@ -12,6 +12,7 @@ mod source;
 pub mod tangle;
 mod theme;
 mod timeline;
+pub mod web;
 
 pub use execute::Execution;
 pub use publication::{Counters, Target, Unit};
@@ -101,7 +102,36 @@ pub struct Publication {
 
 impl Publication {
     pub fn html(&self) -> Result<String> {
-        render::document(self)
+        render::document(self, &self.theme.css)
+    }
+
+    /// Build print HTML with theme URLs usable from the publication asset base.
+    pub fn print_html(&self) -> Result<String> {
+        let mut css = theme::print_css(&self.theme, &self.input.asset_base)?;
+        css.push_str("\n:where([data-outline-label]){bookmark-label:attr(data-outline-label)}
+            :where(p){overflow-wrap:anywhere}
+            pre.hl,pre.hl code,.hl pre,.hl pre code,pre.output,.checkpoint pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;hyphens:none}");
+        let mut document = render::document(self, &css)?;
+        let headings: BTreeMap<_, _> = self
+            .blocks
+            .iter()
+            .filter_map(|block| block.heading.as_ref())
+            .map(|heading| (heading.id.as_str(), heading.label.as_str()))
+            .collect();
+        let labels: Vec<_> = html::start_tags(&document)
+            .filter_map(|tag| {
+                let name = html::text(&tag.name);
+                if !matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+                    return None;
+                }
+                let label = headings.get(html::attr(&tag, b"id")?)?;
+                Some((tag.span.start + 1 + name.len(), escape(label)))
+            })
+            .collect();
+        for (position, label) in labels.into_iter().rev() {
+            document.insert_str(position, &format!(" data-outline-label=\"{label}\""));
+        }
+        Ok(document)
     }
 }
 
@@ -115,6 +145,16 @@ pub fn compile_with_execution(
     input: Input,
     options: &Options,
     mode: Option<Execution>,
+) -> Result<Publication> {
+    compile_edition(input, options, mode, &BTreeMap::new())
+}
+
+/// Compile an edition with preflighted checkpoint markup keyed by occurrence and source line.
+pub fn compile_edition(
+    input: Input,
+    options: &Options,
+    mode: Option<Execution>,
+    markers: &BTreeMap<(usize, usize), String>,
 ) -> Result<Publication> {
     let execution = mode
         .map(|mode| execute::Session::new(&input, mode))
@@ -191,6 +231,7 @@ pub fn compile_with_execution(
         &mut warnings,
         execution,
     );
+    context.markers = markers;
     let (mut blocks, asset_origins): (Vec<_>, Vec<_>) = context
         .blocks(&prepared.text, 0, 0, false)?
         .into_iter()

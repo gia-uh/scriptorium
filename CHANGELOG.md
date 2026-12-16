@@ -4,6 +4,17 @@ All notable changes to this project are documented here. Format: Keep a Changelo
 
 ## [Unreleased]
 
+### Native CLI
+
+- Render PDFs, offline books, and documentation sites from Markdown or a
+  project manifest. Fixed decks report the slide number when content overflows.
+- Publish checkpoint commands in print and chapter-scoped downloads in both web
+  editions. The commands and downloads use the same project variables as
+  direct YAML extraction (#40). Automatic package files stay inside their
+  export snapshot (#41).
+- Wrap long prose and literal code on narrow print pages and keep generated
+  heading counters out of bookmark labels.
+
 ## [v0.14.0] - 2026-11-08
 
 ### Features

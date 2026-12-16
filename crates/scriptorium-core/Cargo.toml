@@ -9,6 +9,11 @@ repository.workspace = true
 [dependencies]
 base64 = "=0.22.1"
 flate2 = "1.1"
+image = { version = "0.25.10", default-features = false, features = ["gif", "webp"] }
+png = "0.18.1"
+zune-core = "0.5.5"
+zune-jpeg = "0.5.17"
+libwebp-sys = { version = "0.9.6", default-features = false, features = ["std"] }
 html5gum = { version = "=0.8.4", default-features = false }
 pulldown-cmark = { version = "=0.13.4", default-features = false, features = ["html"] }
 regex = "1.12"

@@ -155,6 +155,11 @@ static WARNING_LOGGER: WarningLogger = WarningLogger;
 /// set; system discovery is disabled. Local resource reads are confined to
 /// the explicit staged root, and the renderer receives a private copy.
 pub fn render(input: PrintInput) -> Result<PdfOutput, RenderError> {
+    render_with_page_count(input).map(|(output, _)| output)
+}
+
+/// Render the print job and return the actual page count reported by the engine.
+pub fn render_with_page_count(input: PrintInput) -> Result<(PdfOutput, usize), RenderError> {
     let page = input.settings.page;
     let [top, right, bottom, left] = page.margins;
     if [page.width, page.height]
@@ -172,6 +177,7 @@ pub fn render(input: PrintInput) -> Result<PdfOutput, RenderError> {
         ));
     }
 
+    let fixed_frames = input.html.contains("data-fixed-frame=");
     let prepared = prepare::prepare(input)?;
     static LOGGER_INSTALLED: OnceLock<bool> = OnceLock::new();
     let installed = LOGGER_INSTALLED.get_or_init(|| {
@@ -194,18 +200,97 @@ pub fn render(input: PrintInput) -> Result<PdfOutput, RenderError> {
     let mut document = Document::new(prepared.html, DocumentKind::Html);
     document.base_dir = Some(prepared.directory.path().to_path_buf());
     document.name = Some(prepared.document_path);
-    let output = engine
-        .render(&document, &RenderOptions::default())
-        .map_err(|error| RenderError::Engine(error.to_string()))?;
-    warnings.extend(output.warnings);
+    let options = RenderOptions::default();
+    let (bytes, pages) = if fixed_frames {
+        let (captured, result) = umbruch::engine::capture_warnings(|| {
+            let mut layout = engine.layout(&document, &options.layout)?;
+            let overflow = fixed_frame_warnings(&layout)?;
+            let missing = layout.missing_glyphs_report();
+            let mut bytes = Vec::new();
+            let (pages, _) = layout.write_pdf(&options, &mut bytes)?;
+            Ok::<_, umbruch::engine::Error>((bytes, pages, overflow, missing))
+        });
+        let (bytes, pages, overflow, missing) =
+            result.map_err(|error| RenderError::Engine(error.to_string()))?;
+        warnings.extend(captured);
+        warnings.extend(overflow);
+        warnings.extend(missing);
+        (bytes, pages)
+    } else {
+        let output = engine
+            .render(&document, &options)
+            .map_err(|error| RenderError::Engine(error.to_string()))?;
+        warnings.extend(output.warnings);
+        (output.pdf, output.pages)
+    };
     if !installed {
         warnings.push("A host logger is installed; forward Umbruch records with capture_log to collect its warnings.".into());
     }
-    Ok(PdfOutput {
-        bytes: output.pdf,
-        diagnostics: warnings
-            .into_iter()
-            .map(|message| Diagnostic { message })
-            .collect(),
-    })
+    Ok((
+        PdfOutput {
+            bytes,
+            diagnostics: warnings
+                .into_iter()
+                .map(|message| Diagnostic { message })
+                .collect(),
+        },
+        pages,
+    ))
+}
+
+fn fixed_frame_warnings(
+    layout: &umbruch::engine::LayoutResult,
+) -> Result<Vec<String>, umbruch::engine::Error> {
+    use umbruch::layout::query::QueryOptions;
+    let frames = layout.query(
+        "[data-fixed-frame]",
+        &QueryOptions {
+            attributes: vec!["data-fixed-frame".into()],
+            lines: false,
+        },
+    )?;
+    let mut warnings = Vec::new();
+    for frame in frames {
+        let Some(number) = frame["attributes"]["data-fixed-frame"]
+            .as_str()
+            .and_then(|value| value.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let Some(bounds) = frame["fragments"]
+            .as_array()
+            .and_then(|boxes| boxes.first())
+        else {
+            continue;
+        };
+        let page = bounds["page"].as_u64();
+        let bottom = bounds["y"].as_f64().unwrap_or_default()
+            + bounds["height"].as_f64().unwrap_or_default();
+        let children = layout.query(
+            &format!("[data-fixed-frame='{number}'] *"),
+            &QueryOptions {
+                lines: true,
+                ..QueryOptions::default()
+            },
+        )?;
+        let overflow = children
+            .iter()
+            .flat_map(|child| {
+                child["lines"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(child["fragments"].as_array().into_iter().flatten())
+            })
+            .any(|fragment| {
+                fragment["page"].as_u64() != page
+                    || fragment["y"].as_f64().unwrap_or_default()
+                        + fragment["height"].as_f64().unwrap_or_default()
+                        > bottom + 0.5
+            });
+        if overflow {
+            warnings.push(format!("slide {number} overflows its fixed content area; shorten its content or move some of it to a new authored slide"));
+        }
+    }
+    Ok(warnings)
 }

@@ -77,9 +77,12 @@ pub(crate) struct Compiler<'a> {
     ids: BTreeSet<String>,
     cursors: BTreeMap<String, usize>,
     pub code: Vec<Code>,
+    pub markers: &'a BTreeMap<(usize, usize), String>,
     execution: Option<crate::execute::Session>,
     output: Option<RenderedBlock>,
 }
+
+static EMPTY_MARKERS: BTreeMap<(usize, usize), String> = BTreeMap::new();
 
 impl<'a> Compiler<'a> {
     pub fn new(
@@ -104,6 +107,7 @@ impl<'a> Compiler<'a> {
             ids: BTreeSet::new(),
             cursors: BTreeMap::new(),
             code: Vec::new(),
+            markers: &EMPTY_MARKERS,
             execution,
             output: None,
         }
@@ -139,6 +143,19 @@ impl<'a> Compiler<'a> {
                 scan::Kind::Component(info, content, start) => {
                     let (name, mods, attrs) = scan::attributes(info);
                     if name == "checkpoint" {
+                        if let Some(markup) = origin.as_ref().and_then(|origin| {
+                            self.markers.get(&(origin.occurrence, origin.first_line))
+                        }) {
+                            blocks.push(
+                                Block {
+                                    html: markup.clone(),
+                                    origin,
+                                    keep: true,
+                                    ..Block::default()
+                                }
+                                .into(),
+                            );
+                        }
                         continue;
                     }
                     if name == "toc" {
@@ -848,7 +865,7 @@ fn css_content(text: &str, meta: &Mapping) -> String {
         .join(" ")
 }
 
-pub(crate) fn document(publication: &Publication) -> Result<String> {
+pub(crate) fn document(publication: &Publication, theme_css: &str) -> Result<String> {
     let theme = &publication.theme;
     let meta = &publication.metadata;
     let page = theme.metadata.get("page");
@@ -888,7 +905,7 @@ pub(crate) fn document(publication: &Publication) -> Result<String> {
         .unwrap_or(14.0);
     let deck = theme.metadata.get("mode").and_then(Value::as_str) == Some("deck");
     let page_margin = if deck { 0.0 } else { margin };
-    let mut css = format!(":root{{--page-margin:{margin}mm}}\n{}", theme.css);
+    let mut css = format!(":root{{--page-margin:{margin}mm}}\n{theme_css}");
     css.push_str(&format!(
         "@page{{size:{width}mm {height}mm;margin:{page_margin}mm}}html,body{{margin:0;padding:0}}"
     ));
@@ -1085,7 +1102,10 @@ fn emit_slides(publication: &Publication, out: &mut String) {
         {
             out.push_str(&block.html);
         } else {
-            out.push_str("<div class=\"slide-body\">");
+            out.push_str(&format!(
+                "<div class=\"slide-body\" data-fixed-frame=\"{}\">",
+                i + 1
+            ));
             for block in blocks {
                 if let Some(title) = &block.contents {
                     emit_contents(publication, title, Some(&slide_targets), out);

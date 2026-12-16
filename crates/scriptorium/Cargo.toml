@@ -8,3 +8,8 @@ repository.workspace = true
 
 [dependencies]
 scriptorium-core = { path = "../scriptorium-core" }
+scriptorium-pdf = { path = "../scriptorium-pdf" }
+serde_yaml = "0.9.34"
+url = "2.5"
+tempfile = "3"
+zip = { version = "4.6", default-features = false }
