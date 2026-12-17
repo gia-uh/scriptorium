@@ -30,6 +30,15 @@ pub(crate) fn before_command() -> Result<Option<u8>> {
     }
     let image = std::env::current_exe()?;
     #[cfg(windows)]
+    if update
+        || verb.as_deref() == Some("--internal-update-helper".as_ref())
+        || [transaction::JOURNAL, windows::HANDOFF, windows::OUTCOME]
+            .iter()
+            .any(|name| image.with_file_name(name).symlink_metadata().is_ok())
+    {
+        windows_access::check_path_components(&image)?;
+    }
+    #[cfg(windows)]
     let image = image.canonicalize()?;
     #[cfg(windows)]
     if verb.as_deref() == Some("--internal-update-helper".as_ref()) {

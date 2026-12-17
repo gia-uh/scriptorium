@@ -61,6 +61,24 @@ def main(evidence):
             f'[source.draft-packages]\ndirectory = {json.dumps(str(vendor))}\n',
             encoding="utf-8",
         )
+        graph = json.loads(command(
+            ["cargo", "metadata", "--locked", "--format-version", "1"],
+            cwd=repo, log=root / "cargo-metadata.json",
+        ))
+        (renderer,) = [item for item in graph["packages"] if item["name"] == "umbruch"]
+        assert renderer["source"].endswith("#834af439f219a81342b7b5bfd6cc98b4c6f53229")
+        fonts = "resources/fonts/bundled"
+        renderer_source = Path(renderer["manifest_path"]).parent
+        # The pinned renderer's package file filters omit its embedded font
+        # directory. Copy the exact Git blobs into the ephemeral vendor source.
+        pinned_fonts = subprocess.check_output(
+            ["git", "-C", str(renderer_source), "archive", "HEAD", fonts],
+            cwd=root,
+        )
+        import io
+        with tarfile.open(fileobj=io.BytesIO(pinned_fonts), mode="r:") as stream:
+            stream.extractall(vendor / "umbruch-0.9.1", filter="data")
+
         # Cargo normalizes Git dependencies to registry entries in a .crate.
         # Supply the exact pinned renderer source in the isolated local index.
         for package in (
@@ -70,6 +88,12 @@ def main(evidence):
             metadata = vendor / package / ".cargo-checksum.json"
             contents = json.loads(metadata.read_text(encoding="utf-8"))
             assert contents["package"] is None, package
+            if package == "umbruch-0.9.1":
+                for file in (metadata.parent / fonts).rglob("*"):
+                    if file.is_file():
+                        relative = file.relative_to(metadata.parent).as_posix()
+                        assert sha(file) == sha(renderer_source / relative), relative
+                        contents["files"][relative] = sha(file)
             contents["package"] = hashlib.sha256(
                 json.dumps(contents["files"], sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()

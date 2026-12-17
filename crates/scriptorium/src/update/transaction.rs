@@ -120,6 +120,11 @@ pub(super) fn dispatch(
     if pending {
         // Check a foreign binding before creating a lock or changing any files.
         validate_pending_binding(image, dir, profile)?;
+        #[cfg(windows)]
+        if super::windows::handoff_active(image, dir, profile)? {
+            eprintln!("An update handoff is pending. Repeat your command after it finishes.");
+            return Ok(Some(3));
+        }
     }
     let _lock = installation_lock(dir)?;
     #[cfg(windows)]
@@ -273,16 +278,7 @@ fn installed_receipt(image: &Path, dir: &Path) -> Result<Receipt> {
     let running = Path::new("/proc/self/exe");
     #[cfg(not(target_os = "linux"))]
     let running = image;
-    #[cfg(unix)]
-    {
-        let info = fs::metadata(image)?;
-        let actual = fs::metadata(running)?;
-        if (actual.dev(), actual.ino()) != (info.dev(), info.ino()) {
-            return Err(
-                "The installation entry point does not match the running executable.".into(),
-            );
-        }
-    }
+    verify_running_image(image, running)?;
     let receipt: Receipt =
         serde_json::from_slice(&ownership::read_limited(&receipt_path, 64 * 1024)?)?;
     receipt.check(image)?;
@@ -290,6 +286,59 @@ fn installed_receipt(image: &Path, dir: &Path) -> Result<Receipt> {
         return Err("The installation receipt does not match the running executable.".into());
     }
     Ok(receipt)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_running_image(image: &Path, running: &Path) -> Result<()> {
+    let entry = fs::metadata(image)?;
+    let process = fs::metadata(running)?;
+    if (entry.dev(), entry.ino()) != (process.dev(), process.ino()) {
+        return Err("The installation entry point does not match the running executable.".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn verify_running_image(image: &Path, _: &Path) -> Result<()> {
+    // Match XNU's proc_regionwithpathinfo ABI. proc_regioninfo is a 96-byte
+    // prefix on arm64 and libc provides the vnode layout.
+    #[repr(C)]
+    struct RegionWithPath {
+        region: [u64; 12],
+        vnode: libc::vnode_info_path,
+    }
+    const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
+    let mut region = std::mem::MaybeUninit::<RegionWithPath>::uninit();
+    let size = size_of::<RegionWithPath>() as libc::c_int;
+    let bytes = unsafe {
+        let header = libc::_dyld_get_image_header(0);
+        if header.is_null() {
+            return Err("The running executable has no Mach-O image header.".into());
+        }
+        libc::proc_pidinfo(
+            libc::getpid(),
+            PROC_PIDREGIONPATHINFO,
+            header as u64,
+            region.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if bytes != size {
+        return Err("The running executable's mapped vnode is unavailable.".into());
+    }
+    let mapped = unsafe { region.assume_init() }.vnode.vip_vi.vi_stat;
+    let entry = fs::metadata(image)?;
+    if (entry.dev(), entry.ino()) != (u64::from(mapped.vst_dev), mapped.vst_ino) {
+        return Err("The installation entry point does not match the running executable.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn verify_running_image(_: &Path, _: &Path) -> Result<()> {
+    // Windows keeps the executable image section open until the process exits.
+    // The handoff waits for precisely this reason before replacing the image.
+    Ok(())
 }
 
 #[cfg(unix)]

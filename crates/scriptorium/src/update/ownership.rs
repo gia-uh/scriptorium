@@ -109,20 +109,26 @@ fn cargo_owner(image: &Path) -> Result<bool> {
     {
         roots.insert(root.to_owned());
     }
+    if let Some(bin) = image.parent()
+        && bin.file_name().is_some_and(|name| name == "bin")
+        && let Some(root) = bin.parent()
+        && (record(&root.join(".crates2.json"))?.is_some()
+            || record(&root.join(".crates.toml"))?.is_some())
+    {
+        roots.insert(root.to_owned());
+    }
     let mut matches = false;
     for root in roots {
-        let path = root.join(".crates2.json");
-        let text = match read_limited(&path, 4 * 1024 * 1024) {
-            Ok(text) => Some(text),
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                None
-            }
-            Err(error) => return Err(error),
-        };
+        let modern = record(&root.join(".crates2.json"))?
+            .map(|bytes| serde_json::from_slice::<CargoInventory>(&bytes))
+            .transpose()?;
+        let legacy = record(&root.join(".crates.toml"))?
+            .map(|bytes| -> Result<_> {
+                Ok(toml::from_str::<LegacyInventory>(std::str::from_utf8(
+                    &bytes,
+                )?)?)
+            })
+            .transpose()?;
         let bin_matches = root
             .join("bin")
             .join(EXECUTABLE)
@@ -130,33 +136,67 @@ fn cargo_owner(image: &Path) -> Result<bool> {
             .ok()
             .as_deref()
             == Some(image);
-        if let Some(text) = text {
-            #[derive(Deserialize)]
-            struct Inventory {
-                installs: std::collections::BTreeMap<String, Install>,
+        if !bin_matches {
+            continue;
+        }
+        let modern_match = modern.as_ref().map(|inventory| {
+            inventory
+                .installs
+                .iter()
+                .any(|(package, install)| cargo_claim(package, &install.bins))
+        });
+        let legacy_match = legacy.as_ref().map(|inventory| {
+            inventory
+                .v1
+                .iter()
+                .any(|(package, bins)| cargo_claim(package, bins))
+        });
+        match (modern_match, legacy_match) {
+            (Some(true), None | Some(true)) | (None, Some(true)) => matches = true,
+            _ => {
+                return Err(
+                    "Cargo's binary path has no unambiguous install inventory entry.".into(),
+                );
             }
-
-            #[derive(Deserialize)]
-            struct Install {
-                bins: Vec<String>,
-            }
-
-            let inventory: Inventory = serde_json::from_slice(&text)?;
-            let recorded = inventory.installs.iter().any(|(package, install)| {
-                package
-                    .split_once(' ')
-                    .is_some_and(|(name, _)| name == "scriptorium-cli")
-                    && install.bins.iter().any(|bin| bin == EXECUTABLE)
-            });
-            if bin_matches && !recorded {
-                return Err("Cargo's binary path has no matching install record.".into());
-            }
-            matches |= bin_matches && recorded;
-        } else if bin_matches {
-            return Err("Cargo's binary path has no readable install inventory.".into());
         }
     }
     Ok(matches)
+}
+
+#[derive(Deserialize)]
+struct CargoInventory {
+    installs: std::collections::BTreeMap<String, CargoInstall>,
+}
+
+#[derive(Deserialize)]
+struct CargoInstall {
+    bins: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct LegacyInventory {
+    v1: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+fn cargo_claim(package: &str, binaries: &[String]) -> bool {
+    package
+        .split_once(' ')
+        .is_some_and(|(name, _)| name == "scriptorium-cli")
+        && binaries.iter().any(|name| name == EXECUTABLE)
+}
+
+fn record(path: &Path) -> Result<Option<Vec<u8>>> {
+    match read_limited(path, 4 * 1024 * 1024) {
+        Ok(text) => Ok(Some(text)),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn brew_owner(image: &Path) -> Result<bool> {
@@ -172,7 +212,11 @@ fn brew_owner(image: &Path) -> Result<bool> {
         cellars.insert(PathBuf::from(root).join("Cellar"));
     }
     if let Some(tool) = brew {
-        let output = Command::new(tool).arg("--cellar").output()?;
+        let output = Command::new(tool)
+            .arg("--cellar")
+            .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+            .env("HOMEBREW_NO_ANALYTICS", "1")
+            .output()?;
         if !output.status.success() {
             return Err("Homebrew's installed formula inventory could not be located.".into());
         }
@@ -185,6 +229,12 @@ fn brew_owner(image: &Path) -> Result<bool> {
     cellars.extend(
         ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"]
             .map(|prefix| Path::new(prefix).join("Cellar")),
+    );
+    cellars.extend(
+        image
+            .ancestors()
+            .filter(|path| path.file_name().is_some_and(|name| name == "Cellar"))
+            .map(Path::to_owned),
     );
     let mut found = false;
     for root in cellars {

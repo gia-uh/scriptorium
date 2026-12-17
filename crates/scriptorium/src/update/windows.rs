@@ -2,7 +2,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Error, Write},
     os::windows::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
@@ -22,7 +22,7 @@ use windows_sys::Win32::{
         Console::{GetStdHandle, STD_INPUT_HANDLE},
         Threading::{
             CREATE_NO_WINDOW, GetCurrentProcessId, GetProcessTimes, OpenProcess,
-            PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
         },
     },
 };
@@ -116,6 +116,18 @@ pub(super) fn check_outcome(image: &Path, dir: &Path, profile: &Profile) -> Resu
         }
     }
     Ok(())
+}
+
+pub(super) fn handoff_active(image: &Path, dir: &Path, profile: &Profile) -> Result<bool> {
+    if !transaction::exists(&dir.join(transaction::JOURNAL))? {
+        return Ok(false);
+    }
+    let journal = transaction::load_journal(image, dir, profile)?;
+    read_handoff(dir, &journal)?
+        .as_ref()
+        .map(live)
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 fn read_outcome(image: &Path, dir: &Path, profile: &Profile) -> Result<Outcome> {
@@ -275,7 +287,13 @@ pub(super) fn handoff(image: &Path, dir: &Path, journal: &Journal, activate: boo
     if ownership::hash(&helper)? != ownership::hash(&current)? {
         return Err("The temporary helper does not match the running executable.".into());
     }
-    let process = unsafe { OpenProcess(SYNCHRONIZE, 0, GetCurrentProcessId()) };
+    let process = unsafe {
+        OpenProcess(
+            SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            GetCurrentProcessId(),
+        )
+    };
     if process.is_null() {
         return Err(Error::last_os_error().into());
     }
@@ -341,6 +359,17 @@ pub(super) fn helper(current: &Path, id: &str, profile: &Profile) -> Result<u8> 
     let parent = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     if parent.is_null() || unsafe { WaitForSingleObject(parent, 0) } != WAIT_TIMEOUT {
         return Err("The helper did not inherit a live invoking-process handle.".into());
+    }
+    let mut parent_path = vec![0u16; 32768];
+    let mut length = parent_path.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(parent, 0, parent_path.as_mut_ptr(), &mut length) } == 0
+        || Path::new(&std::ffi::OsString::from_wide(
+            &parent_path[..length as usize],
+        ))
+        .canonicalize()?
+            != image
+    {
+        return Err("The inherited process does not own this installation entry point.".into());
     }
     println!("ready");
     std::io::stdout().flush()?;

@@ -146,12 +146,15 @@ impl<'a> Service<'a> {
         let mut response = self.get(&url, "application/octet-stream")?;
         if response.status() == 302 {
             let mut locations = response.headers().get_all("Location").iter();
-            let redirect = locations
+            let location = locations
                 .next()
                 .and_then(|value| value.to_str().ok())
-                .and_then(|value| Url::parse(value).ok())
                 .ok_or("The update asset redirect has an invalid destination.")?;
-            if locations.next().is_some() || !allowed_redirect(&self.profile.redirect, &redirect) {
+            let redirect = Url::parse(location)
+                .map_err(|_| "The update asset redirect has an invalid destination.")?;
+            if locations.next().is_some()
+                || !allowed_redirect(&self.profile.redirect, location, &redirect)
+            {
                 return Err("The update asset redirect does not match the approved origin.".into());
             }
             response = self.get(&redirect, "application/octet-stream")?;
@@ -163,8 +166,14 @@ impl<'a> Service<'a> {
     }
 }
 
-fn allowed_redirect(expected: &Url, received: &Url) -> bool {
-    expected.origin() == received.origin()
+fn allowed_redirect(expected: &Url, raw: &str, received: &Url) -> bool {
+    let Some((_, address)) = raw.split_once("://") else {
+        return false;
+    };
+    let authority = address.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains(['@', '%', '\\'])
+        && expected.origin() == received.origin()
         && received.username().is_empty()
         && received.password().is_none()
         && received.fragment().is_none()
@@ -230,9 +239,10 @@ mod tests {
                 false,
             ),
             ("https://user@release-assets.githubusercontent.com/a", false),
+            ("https://@release-assets.githubusercontent.com/a", false),
         ] {
             assert_eq!(
-                allowed_redirect(&expected, &Url::parse(url).unwrap()),
+                allowed_redirect(&expected, url, &Url::parse(url).unwrap()),
                 allowed
             );
         }

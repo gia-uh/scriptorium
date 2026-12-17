@@ -67,8 +67,11 @@ jobs:
           test -n "$dist"
           printf 'DIST_TOOL=%s\n' "$dist" >> "$GITHUB_ENV"
           "$dist" --version
-          "$dist" build --artifacts local --target "$TARGET" --print linkage
-          "$dist" build --artifacts global --target "$TARGET"
+          mkdir -p target/distrib
+          "$dist" build --artifacts local --target "$TARGET" --output-format json \
+            > "$RUNNER_TEMP/local-dist-manifest.json"
+          cp "$RUNNER_TEMP/local-dist-manifest.json" "target/distrib/$TARGET-dist-manifest.json"
+          "$dist" build --artifacts global
       - name: Add ownership receipts to the generated installers
         run: python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
       - name: Exercise the unpacked CLI
@@ -125,6 +128,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: dist-x86_64-unknown-linux-gnu
@@ -134,3 +138,54 @@ jobs:
           bash crates/scriptorium/tests/dist-linux-offline.sh \
             "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" \
             "${{ matrix.version }}"
+
+      - if: matrix.version == '24.04'
+        uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Replay the pinned public examples with the archived CLI
+        if: matrix.version == '24.04'
+        run: |
+          sudo apt-get update && sudo apt-get install -y poppler-utils
+          bash crates/scriptorium/tests/dist-smoke.sh             "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz"
+
+  combined-installers:
+    needs: archives
+    if: always()
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: ${{ runner.temp }}/native-archives
+      - name: Generate installers from all three native build manifests
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu.tar.xz"
+          curl -fsSL "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-x86_64-unknown-linux-gnu.tar.xz" -o "$tool"
+          printf '%s  %s\n' 7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5 "$tool" | sha256sum --strict -c -
+          tar -xf "$tool" -C "$RUNNER_TEMP"
+          mkdir -p target/distrib
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            source="$RUNNER_TEMP/native-archives/dist-$target"
+            (cd "$source" && for sum in *.sha256; do sha256sum --strict -c "$sum"; done)
+            cp "$source/$target-dist-manifest.json" target/distrib/
+            cp "$source"/*.sha256 target/distrib/
+          done
+          "$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu/dist" build --artifacts global
+          python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
+          sh -n target/distrib/scriptorium-cli-installer.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined-installers
+          path: |
+            target/distrib/scriptorium-cli-installer.sh
+            target/distrib/scriptorium-cli-installer.ps1
+            target/distrib/scriptorium.rb
+            target/distrib/sha256.sum
+          retention-days: 7

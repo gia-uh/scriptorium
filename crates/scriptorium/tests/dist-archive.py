@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,36 @@ import tarfile
 import tempfile
 import zipfile
 import uuid
+
+
+def check_linkage(binary: Path) -> None:
+    if sys.platform == "darwin":
+        linked = subprocess.check_output(["otool", "-L", str(binary)], text=True)
+        for line in linked.splitlines()[1:]:
+            path = line.strip().split(" (", 1)[0]
+            assert path.startswith(("/usr/lib/", "/System/Library/Frameworks/")), line
+        print(linked, end="")
+        load = subprocess.check_output(["otool", "-l", str(binary)], text=True)
+        match = re.search(r"cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform \S+\s+minos (\S+)", load)
+        assert match is not None, load
+        print(f"Mach-O LC_BUILD_VERSION minos {match.group(1)}")
+    elif os.name == "nt":
+        program_files = Path(os.environ["ProgramFiles(x86)"])
+        vswhere = program_files / "Microsoft Visual Studio/Installer/vswhere.exe"
+        tools = subprocess.check_output(
+            [str(vswhere), "-latest", "-products", "*", "-find",
+             r"VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe"], text=True
+        ).splitlines()
+        assert tools, "The native Windows runner must provide MSVC dumpbin."
+        linked = subprocess.check_output([tools[0], "/DEPENDENTS", str(binary)], text=True)
+        stock = Path(os.environ["SystemRoot"]) / "System32"
+        modules = re.findall(r"^\s*([\w.-]+\.dll)\s*$", linked, flags=re.IGNORECASE | re.MULTILINE)
+        assert modules, linked
+        for module in modules:
+            assert not module.lower().startswith(("vcruntime", "msvcp")), module
+            assert module.lower().startswith(("api-ms-win-", "ext-ms-win-")) or (stock / module).is_file(), module
+        print(linked, end="")
+        print(subprocess.check_output([tools[0], "/IMPORTS", str(binary)], text=True), end="")
 
 
 def check(directory: Path, target: str) -> None:
@@ -31,6 +62,9 @@ def check(directory: Path, target: str) -> None:
                 source.extractall(unpacked, filter="data")
         name = "scriptorium.exe" if windows else "scriptorium"
         (binary,) = unpacked.rglob(name)
+        assert any(unpacked.rglob("LICENSE"))
+        assert any(unpacked.rglob("THIRD-PARTY-NOTICES.txt"))
+        check_linkage(binary)
         tool_path = root / "empty-path"
         tool_path.mkdir()
         home = root / "home"
@@ -117,6 +151,9 @@ def check(directory: Path, target: str) -> None:
             assert "interpreter" in unavailable.stderr and "python" in unavailable.stderr, unavailable
             assert "execution.md" in unavailable.stderr, unavailable
             run("render", "execution.md", "--no-execute")
+            frozen = call("render", "execution.md", "--frozen")
+            assert frozen.returncode == 0 and "frozen" in frozen.stderr.lower(), frozen
+            assert not (root / ".scriptorium/freeze.json").exists()
             with binary.open("rb") as stream:
                 print(f"{target} executable SHA256 {hashlib.file_digest(stream, 'sha256').hexdigest()}")
         finally:

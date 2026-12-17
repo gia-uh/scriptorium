@@ -155,7 +155,7 @@ def archive_member(archive, target):
             return member, stream.read()
 
 
-def build(dist, repo, target, scratch, key, api, assets):
+def build(dist, repo, target, evidence, key, api, assets):
     env = os.environ.copy()
     env.update(
         SCRIPTORIUM_STAGING_PUBLIC_KEY=b64encode(key.public_key().public_bytes_raw()).decode(),
@@ -167,37 +167,74 @@ def build(dist, repo, target, scratch, key, api, assets):
     distrib = repo / "target" / "distrib"
     wrapper = repo / "crates/scriptorium/tests/wrap-dist-installers.py"
     staged = {}
+    candidate = evidence / "candidate"
+    candidate.mkdir()
+    shutil.copyfile(distrib / basename, candidate / basename)
+    staged["candidate"] = candidate
+    variants = [
+        (OLD, OLD, key, api, assets),
+        (NEW, NEW, key, api, assets),
+        ("foreign-key", OLD, Ed25519PrivateKey.generate(), api, assets),
+        ("foreign-origin", OLD, key, assets, api),
+    ]
+    (distrib / f"{target}-dist-manifest.json").unlink(missing_ok=True)
     with stage_checkout(repo) as originals:
-        for version in (OLD, NEW):
+        for label, version, signing_key, origin, redirect in variants:
+            env.update(
+                SCRIPTORIUM_STAGING_PUBLIC_KEY=b64encode(signing_key.public_key().public_bytes_raw()).decode(),
+                SCRIPTORIUM_STAGING_API_PORT=str(origin.port),
+                SCRIPTORIUM_STAGING_ASSET_PORT=str(redirect.port),
+            )
             for file, original in originals:
                 if file.name == "dist-workspace.toml":
                     config = original.decode().replace(
                         'hosting = ["github"]',
-                        'hosting = ["simple"]\n'
+                        'hosting = ["simple", "github"]\n'
                         f'simple-download-url = "http://127.0.0.1:{assets.port}/install/{version}"\n'
                         'features = ["staging-update"]',
                     )
                     file.write_text(config, encoding="utf-8")
                 else:
                     file.write_bytes(original.replace(b"1.0.0-rc.1", version.encode()))
-            artifact_root = scratch / version
+            artifact_root = evidence / label
             artifact_root.mkdir()
-            for mode in ("local", "global"):
-                log = artifact_root / f"dist-{mode}.log"
-                with log.open("w", encoding="utf-8") as output:
+            manifest = artifact_root / "local-dist-manifest.json"
+            with (artifact_root / "dist-local.log").open("w", encoding="utf-8") as log, manifest.open(
+                "w", encoding="utf-8"
+            ) as output:
+                subprocess.run(
+                    [str(dist), "build", "--artifacts", "local", "--target", target,
+                     "--output-format", "json", "--no-local-paths"],
+                    cwd=repo, env=env, stdout=output, stderr=log, check=True, timeout=2400,
+                )
+            if label == version:
+                shutil.copyfile(manifest, distrib / f"{target}-dist-manifest.json")
+                with (artifact_root / "dist-global.log").open("w", encoding="utf-8") as log:
                     subprocess.run(
-                        [str(dist), "build", "--artifacts", mode, "--target", target],
-                        cwd=repo, env=env, stdout=output, stderr=subprocess.STDOUT,
-                        check=True, timeout=2400,
+                        [str(dist), "build", "--artifacts", "global"],
+                        cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT,
+                        check=True, timeout=300,
                     )
+                (distrib / f"{target}-dist-manifest.json").unlink()
             shutil.copyfile(distrib / basename, artifact_root / basename)
-            for name in ("scriptorium-cli-installer.sh", "scriptorium-cli-installer.ps1", "scriptorium.rb"):
-                shutil.copyfile(distrib / name, artifact_root / name)
-            invoke([sys.executable, wrapper, artifact_root], cwd=scratch)
+            if label == version:
+                for name in ("scriptorium-cli-installer.sh", "scriptorium-cli-installer.ps1", "scriptorium.rb"):
+                    destination = artifact_root / name
+                    shutil.copyfile(distrib / name, destination)
+                    if destination.suffix in (".sh", ".ps1"):
+                        # dist requires GitHub hosting metadata, even here. Pin
+                        # its fallback to the same loopback server at generation
+                        # time so a failed staging download cannot leave the fixture.
+                        source = destination.read_text(encoding="utf-8")
+                        github = f"https://github.com/{REPO}/releases/download/v{version}"
+                        loopback = f"http://127.0.0.1:{assets.port}/install/{version}"
+                        assert github in source and loopback in source, name
+                        destination.write_text(source.replace(github, loopback), encoding="utf-8")
+                invoke([sys.executable, wrapper, artifact_root], cwd=evidence)
             with (artifact_root / basename).open("rb") as stream:
                 expected = hashlib.file_digest(stream, "sha256").hexdigest()
             assert (distrib / (basename + ".sha256")).read_text().split()[0] == expected
-            staged[version] = artifact_root
+            staged[label] = artifact_root
     return staged, basename
 
 
@@ -237,6 +274,16 @@ def serve_release(api, assets, key, archive, target, version, *, edit=None, sign
     return manifest, raw_signature, response
 
 
+def private_windows_root(root):
+    import csv
+
+    raw = invoke(["whoami", "/user", "/fo", "csv", "/nh"], cwd=root).stdout
+    user = next(csv.reader(raw.splitlines()))[1]
+    invoke(["icacls", root, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)(F)",
+            "*S-1-5-18:(OI)(CI)(F)", "*S-1-5-32-544:(OI)(CI)(F)"], cwd=root)
+    return user
+
+
 def install(target, paths, basename, assets, version, root):
     root.mkdir()
     artifact = (paths[version] / basename).read_bytes()
@@ -252,7 +299,7 @@ def install(target, paths, basename, assets, version, root):
     )
     windows = target.endswith("-msvc")
     if windows:
-        # Keep the fixture private even when the runner's temp parent has inherited Users grants.
+        private_windows_root(root)
         command = [
             "pwsh", "-NoProfile", "-File", paths[version] / "scriptorium-cli-installer.ps1",
         ]
@@ -477,6 +524,177 @@ def with_handoff(binary, args, cwd, env):
     raise AssertionError("Windows helper handoff did not settle")
 
 
+def replace_fixture_image(binary, data):
+    temporary = binary.with_name("fixture-replacement")
+    temporary.write_bytes(data)
+    temporary.chmod(0o700)
+    os.replace(temporary, binary)
+
+
+def binding_cases(target, scratch, paths, basename, key, api, assets, evidence):
+    transcripts = Transcript(evidence / "profile-binding.jsonl")
+    windows = target.endswith("-msvc")
+    alternatives = {
+        label: archive_member(paths[label] / basename, target)[1]
+        for label in ("candidate", "foreign-key", "foreign-origin")
+    }
+    states = ["journal"] + (["live-handoff", "saved-outcome"] if windows else [])
+    for state in states:
+        root = scratch / f"binding-{state}"
+        binary, env = install(target, paths, basename, assets, OLD, root)
+        serve_release(api, assets, key, paths[NEW] / basename, target, NEW)
+        helper_pid = None
+        if state == "journal":
+            transcripts.append(kill_at(binary, ["self", "update"], root, env, "after-journal"))
+        elif state == "live-handoff":
+            marker = root / "live-binding"
+            paused = dict(env, SCRIPTORIUM_STAGING_PAUSE="before-image",
+                          SCRIPTORIUM_STAGING_PAUSE_FILE=str(marker))
+            with subprocess.Popen([str(binary), "self", "update"], cwd=root, env=paused,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+                helper_pid = arrive(marker, child)
+                assert child.wait(timeout=10) == 3
+        else:
+            invoke([binary, "self", "update"], cwd=root, env=env, expected=3, lines=transcripts)
+            settled = with_handoff(binary, ["--version"], root, env)
+            assert settled.returncode == 0 and settled.stderr, settled
+            assert not (binary.parent / ".scriptorium-update.json").exists()
+            assert (binary.parent / ".scriptorium-update-result.json").exists()
+
+        original = binary.read_bytes()
+        request_count = len(api.requests) + len(assets.requests)
+
+        def inventory():
+            return {file.name: digest(file.read_bytes()) for file in binary.parent.iterdir()
+                    if file.is_file() and not file.is_symlink()}
+
+        try:
+            for label, image in alternatives.items():
+                replace_fixture_image(binary, image)
+                before = inventory()
+                for argv in (["--version"], ["self", "update"]):
+                    refused = invoke([binary, *argv], cwd=root, env=env, expected=2, lines=transcripts)
+                    assert "matching" in refused.stderr or "trusted build" in refused.stderr, (label, refused)
+                    assert inventory() == before, (state, label, argv)
+                    assert len(api.requests) + len(assets.requests) == request_count
+        finally:
+            replace_fixture_image(binary, original)
+            if helper_pid is not None:
+                os.kill(helper_pid, signal.SIGTERM)
+        matching = with_handoff(binary, ["self", "update"], root, env)
+        expected = 0 if state == "saved-outcome" else 1
+        assert matching.returncode == expected, (state, matching)
+        assert len(api.requests) + len(assets.requests) == request_count
+
+
+def windows_acl_cases(target, scratch, paths, basename, key, api, assets, evidence):
+    import ctypes
+    from ctypes import wintypes
+
+    lines = Transcript(evidence / "windows-acl.jsonl")
+    old_archive = paths[OLD] / basename
+    for case in (
+        "read-only-users", "inherited-users-modify", "everyone-create",
+        "parent-delete-child", "different-owner", "null-dacl", "junction",
+    ):
+        root = scratch / f"acl-{case}"
+        binary, env = install(target, paths, basename, assets, OLD, root)
+        old = pair(binary)
+        directory = binary.parent
+        target_image = binary
+        serve_release(api, assets, key, old_archive, target, OLD)
+        before = len(api.requests)
+        if case == "read-only-users":
+            invoke(["icacls", directory, "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], cwd=root)
+        elif case == "inherited-users-modify":
+            invoke(["icacls", root, "/grant", "*S-1-5-32-545:(OI)(CI)(M)"], cwd=root)
+        elif case == "everyone-create":
+            invoke(["icacls", directory, "/grant", "*S-1-1-0:(WD)"], cwd=root)
+        elif case == "parent-delete-child":
+            invoke(["icacls", root, "/grant", "*S-1-1-0:(DC)"], cwd=root)
+        elif case == "different-owner":
+            invoke(["icacls", directory / RECEIPT, "/setowner", "*S-1-5-32-544"], cwd=root)
+        elif case == "null-dacl":
+            acl = ctypes.WinDLL("advapi32", use_last_error=True).SetNamedSecurityInfoW
+            acl.argtypes = [wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+                            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+            acl.restype = wintypes.DWORD
+            result = acl(str(directory / RECEIPT), 1, 0x80000004, None, None, None, None)
+            assert result == 0, result
+        elif case == "junction":
+            junction = root / "junction"
+            invoke(["cmd.exe", "/c", "mklink", "/J", junction, directory], cwd=root)
+            target_image = junction / binary.name
+        expected = 0 if case == "read-only-users" else 2
+        invoke([target_image, "self", "update"], cwd=root, env=env, expected=expected, lines=lines)
+        assert (len(api.requests) > before) == (expected == 0), case
+        assert pair(binary) == old, case
+
+
+def windows_handoff_cases(target, scratch, paths, basename, key, api, assets, evidence):
+    lines = Transcript(evidence / "windows-handoff.jsonl")
+    archive = paths[NEW] / basename
+    for rollback in (False, True):
+        for ordinary_first in (False, True):
+            root = scratch / f"ordering-{rollback}-{ordinary_first}"
+            binary, env = install(target, paths, basename, assets, OLD, root)
+            original = pair(binary)
+            serve_release(api, assets, key, archive, target, NEW)
+            if rollback:
+                lines.append(kill_at(binary, ["self", "update"], root, env, "after-image"))
+            else:
+                marker = root / "live-helper"
+                paused = dict(env, SCRIPTORIUM_STAGING_PAUSE="before-image",
+                              SCRIPTORIUM_STAGING_PAUSE_FILE=str(marker))
+                with subprocess.Popen([str(binary), "self", "update"], cwd=root, env=paused,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+                    helper_pid = arrive(marker, child)
+                    assert child.wait(timeout=10) == 3
+                    before = len(api.requests)
+                    invoke([binary, "--version"], cwd=root, env=env, expected=3, lines=lines)
+                    assert int(marker.read_text()) == helper_pid and len(api.requests) == before
+                    os.kill(helper_pid, signal.SIGTERM)
+                # The earlier helper died before image replacement. This
+                # fixture starts a new successful update in a fresh root.
+                settles = with_handoff(binary, ["self", "update"], root, env)
+                assert settles.returncode == 1, settles
+                assert len(api.requests) == before
+                invoke([binary, "self", "update"], cwd=root, env=env, expected=3, lines=lines)
+            request_count = len(api.requests)
+            effects = root / "effects.md"
+            effects.write_text(
+                "# Effects\n\n```{python}\n"
+                "from pathlib import Path\nPath('ran.txt').write_text('ran')\n```\n",
+                encoding="utf-8",
+            )
+            if rollback:
+                invoke([binary, "render", effects], cwd=root, env=env, expected=3, lines=lines)
+                assert not (root / "ran.txt").exists()
+            if ordinary_first:
+                first = with_handoff(binary, ["--version"], root, env)
+                second = with_handoff(binary, ["--version"], root, env)
+                assert first.returncode == second.returncode == 0
+                assert ("update" in first.stderr.lower()) and not second.stderr
+                lines.append({"ordinaryFirst": first.stderr, "ordinarySecond": second.stderr})
+            update = with_handoff(binary, ["self", "update"], root, env)
+            assert update.returncode == int(rollback), update
+            after = invoke([binary, "--version"], cwd=root, env=env, lines=lines)
+            assert not after.stderr
+            assert len(api.requests) == request_count
+            if rollback:
+                assert pair(binary) == original
+                assert not (root / "ran.txt").exists(), "The Windows helper replayed a document command."
+                invoke([binary, "render", effects], cwd=root, env=env, lines=lines)
+                assert (root / "ran.txt").read_text() == "ran"
+            else:
+                assert after.stdout.strip() == f"scriptorium {NEW}"
+            # Only this subsequent explicit invocation may check the service again.
+            serve_release(api, assets, key, archive, target, NEW,
+                          signature=not rollback)
+            invoke([binary, "self", "update"], cwd=root, env=env, expected=int(rollback), lines=lines)
+            assert len(api.requests) > request_count
+
+
 def brew_case(paths, basename, assets, scratch, evidence):
     host_brew = shutil.which("brew")
     assert host_brew is not None, "Homebrew is required on the macOS ARM runner"
@@ -605,15 +823,16 @@ def main():
           Service(evidence / "asset-requests.jsonl") as assets):
         scratch = Path(work).resolve()
         os.chmod(scratch, 0o700)
-        paths, basename = build(dist, repo, target, scratch, key, api, assets)
-        try:
-            run_cases(target, scratch, paths, basename, key, api, assets, evidence)
-            crash_cases(target, scratch, paths, basename, key, api, assets, evidence)
-            if target.endswith("-darwin"):
-                brew_case(paths, basename, assets, scratch, evidence)
-        finally:
-            for version, artifacts in paths.items():
-                shutil.copytree(artifacts, evidence / version)
+        paths, basename = build(dist, repo, target, evidence, key, api, assets)
+        run_cases(target, scratch, paths, basename, key, api, assets, evidence)
+        crash_cases(target, scratch, paths, basename, key, api, assets, evidence)
+        binding_cases(target, scratch, paths, basename, key, api, assets, evidence)
+        if target.endswith("-darwin"):
+            brew_case(paths, basename, assets, scratch, evidence)
+        elif target.endswith("-msvc"):
+            windows_handoff_cases(target, scratch, paths, basename, key, api, assets, evidence)
+            windows_acl_cases(target, scratch, paths, basename, key, api, assets, evidence)
+
 
 
 if __name__ == "__main__":

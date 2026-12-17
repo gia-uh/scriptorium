@@ -254,3 +254,12 @@ pub(super) fn make_private(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) fn check_path_components(path: &Path) -> Result<()> {
+    for component in path.ancestors() {
+        if fs::symlink_metadata(component)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("The executable path contains a reparse point.".into());
+        }
+    }
+    Ok(())
+}
