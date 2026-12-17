@@ -49,7 +49,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: cargo test --locked -p scriptorium-core
       - run: cargo build --locked -p scriptorium-core --example compile
-      - run: cargo build --locked -p scriptorium
+      - run: cargo build --locked -p scriptorium-cli
       - run: python crates/scriptorium/tests/cli.py target/debug/scriptorium
       - name: Compare with the isolated Python oracle
         run: |
@@ -101,8 +101,8 @@ jobs:
           rustc -Vv
           cargo -V
           python -VV
-      - run: cargo build --locked -p scriptorium
-      - run: cargo test --locked -p scriptorium
+      - run: cargo build --locked -p scriptorium-cli
+      - run: cargo test --locked -p scriptorium-cli
       - run: python -m pip install pypdf==6.15.0
       - run: python crates/scriptorium/tests/native-dev.py ${{ matrix.binary }}
       - if: runner.os == 'Linux'

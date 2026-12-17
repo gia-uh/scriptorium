@@ -2,6 +2,7 @@ mod checkpoint;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod dev;
 mod edition;
+mod update;
 
 use scriptorium_core::{
     Input, Result, SourceIoError,
@@ -36,9 +37,13 @@ fn run() -> Result<u8> {
         })
         .flatten();
     let verb = args.next().ok_or("expected tangle, build, render or dev")?;
+    if matches!(verb.as_str(), "-V" | "--version") {
+        println!("scriptorium {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
     if matches!(verb.as_str(), "-h" | "--help") {
         println!(
-            "usage: scriptorium [-h] {{render,tangle,build,dev}} ...\n\n  render   render a Markdown file to PDF or HTML\n  tangle   extract export= code blocks to source files\n  build    render a project manifest\n  dev      preview edits and export a complete PDF"
+            "usage: scriptorium [-h] [--version] {{render,tangle,build,dev,self}} ...\n\n  render   render a Markdown file to PDF or HTML\n  tangle   extract export= code blocks to source files\n  build    render a project manifest\n  dev      preview edits and export a complete PDF\n  self update  check for an installer-managed update"
         );
         return Ok(0);
     }
@@ -215,7 +220,12 @@ fn run() -> Result<u8> {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let result = match update::before_command() {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => run(),
+        Err(error) => Err(error.to_string().into()),
+    };
+    match result {
         Ok(status) => ExitCode::from(status),
         Err(error) => {
             eprintln!("{error}");

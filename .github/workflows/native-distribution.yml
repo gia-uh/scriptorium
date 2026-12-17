@@ -1,0 +1,89 @@
+name: native distribution
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  archives:
+    name: dist archive (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            extension: tar.xz
+            tool_sha256: 7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            extension: tar.xz
+            tool_sha256: d1eec30e63eed23e5a5bd48fe96eae314799811bffca254ec1d2264638ba1890
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            extension: zip
+            tool_sha256: 7bb53fbc998321f77a3bbb044084a52747c8ed041cf6d6a604802aa57b9c80c6
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      TARGET: ${{ matrix.target }}
+      DIST_EXTENSION: ${{ matrix.extension }}
+      DIST_SHA256: ${{ matrix.tool_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Record build environment
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD
+          rustc -Vv
+          python -m platform
+      - name: Build archives and generate installer templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="cargo-dist-$TARGET.$DIST_EXTENSION"
+          mkdir "$RUNNER_TEMP/dist-tool"
+          tool_dir=$(cd "$RUNNER_TEMP/dist-tool" && pwd)
+          curl -fsSL "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/$asset" -o "$tool_dir/$asset"
+          python -c 'import hashlib, pathlib, sys; assert hashlib.file_digest(pathlib.Path(sys.argv[1]).open("rb"), "sha256").hexdigest() == sys.argv[2]' "$tool_dir/$asset" "$DIST_SHA256"
+          tar -xf "$tool_dir/$asset" -C "$tool_dir"
+          dist=$(find "$tool_dir" -type f \( -name dist -o -name dist.exe \) -print -quit)
+          test -n "$dist"
+          printf 'DIST_TOOL=%s\n' "$dist" >> "$GITHUB_ENV"
+          "$dist" --version
+          "$dist" build --artifacts local --target "$TARGET" --print linkage
+          "$dist" build --artifacts global --target "$TARGET"
+      - name: Add ownership receipts to the generated installers
+        run: python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
+      - name: Exercise the unpacked CLI
+        run: python crates/scriptorium/tests/dist-archive.py target/distrib ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dist-${{ matrix.target }}
+          path: target/distrib/
+          retention-days: 7
+
+      - name: Install the staged-test signature dependency
+        run: python -m pip install cryptography==46.0.5
+      - name: Exercise signed staging through the generated installers
+        shell: bash
+        run: python crates/scriptorium/tests/dist-update.py "$DIST_TOOL" "$TARGET" "$RUNNER_TEMP/staging-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-staging-${{ matrix.target }}
+          path: ${{ runner.temp }}/staging-evidence/
+          retention-days: 7

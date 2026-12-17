@@ -4,7 +4,7 @@ exclude = ["examples/pdf-consumer"]
 resolver = "3"
 
 [workspace.package]
-version = "1.0.0-alpha.1"
+version = "1.0.0-rc.1"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"

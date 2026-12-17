@@ -1,18 +1,34 @@
 [package]
-name = "scriptorium"
+name = "scriptorium-cli"
+description = "Compile Markdown projects into PDFs and websites"
+homepage = "https://github.com/gia-uh/scriptorium"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "scriptorium"
+path = "src/main.rs"
+
+[features]
+staging-update = []
+
 [dependencies]
-scriptorium-core = { path = "../scriptorium-core" }
-scriptorium-pdf = { path = "../scriptorium-pdf" }
+ed25519-dalek = { version = "=3.0.0" }
+flate2 = "1.1"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+tar = "0.4"
+time = { version = "=0.3.55", features = ["parsing", "macros"] }
+ureq = { version = "=3.5.0", default-features = false, features = ["rustls"] }
+scriptorium-core = { path = "../scriptorium-core", version = "=1.0.0-rc.1" }
+scriptorium-pdf = { path = "../scriptorium-pdf", version = "=1.0.0-rc.1" }
 serde_yaml = "0.9.34"
 url = "2.5"
 tempfile = "3"
-zip = { version = "4.6", default-features = false }
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
 
 base64 = "0.22"
 cssparser = "0.38"
