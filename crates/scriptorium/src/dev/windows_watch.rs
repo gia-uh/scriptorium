@@ -13,7 +13,8 @@ use std::{
     },
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::Mutex,
+    sync::mpsc::{self, Sender},
+    thread::{self, JoinHandle},
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NOTIFY_ENUM_DIR},
@@ -46,10 +47,6 @@ struct Directory {
     pending: Box<Pending>,
     armed: bool,
 }
-
-// The OS writes only to the pinned Pending allocation while an operation is
-// outstanding. The Watch mutex serializes all other accesses.
-unsafe impl Send for Directory {}
 
 impl Directory {
     fn open(path: &Path) -> io::Result<Self> {
@@ -205,16 +202,12 @@ fn names(mut batch: &[u8]) -> io::Result<Vec<OsString>> {
     }
 }
 
-pub(super) struct Watch(Mutex<BTreeMap<PathBuf, Directory>>);
+#[derive(Default)]
+struct Registrations(BTreeMap<PathBuf, Directory>);
 
-impl Watch {
-    pub fn new() -> io::Result<Self> {
-        Ok(Self(Mutex::new(BTreeMap::new())))
-    }
-
-    pub fn add(&self, path: &Path, child: Option<&OsStr>) -> io::Result<()> {
-        let mut directories = self.0.lock().unwrap();
-        let directory = match directories.entry(path.to_owned()) {
+impl Registrations {
+    fn add(&mut self, path: &Path, child: Option<&OsStr>) -> io::Result<()> {
+        let directory = match self.0.entry(path.to_owned()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(Directory::open(path)?)
@@ -231,11 +224,10 @@ impl Watch {
         Ok(())
     }
 
-    pub fn drain(&self) -> io::Result<Vec<Observation>> {
-        let mut directories = self.0.lock().unwrap();
+    fn drain(&mut self) -> io::Result<Vec<Observation>> {
         let mut observations = Vec::new();
         let mut affected = BTreeSet::new();
-        for (path, directory) in directories.iter_mut() {
+        for (path, directory) in &mut self.0 {
             while let Some(names) = directory.read()? {
                 if directory.all_children
                     || names.iter().any(|name| {
@@ -250,7 +242,7 @@ impl Watch {
                 }
             }
         }
-        for (path, directory) in directories.iter() {
+        for (path, directory) in &self.0 {
             if affected.iter().any(|changed| path.starts_with(changed))
                 && root_identity(path).ok() != Some(directory.identity)
             {
@@ -260,5 +252,74 @@ impl Watch {
             }
         }
         Ok(observations)
+    }
+}
+
+enum Request {
+    Add(PathBuf, Option<OsString>, Sender<io::Result<()>>),
+    Drain(Sender<io::Result<Vec<Observation>>>),
+    Shutdown,
+}
+
+pub(super) struct Watch {
+    requests: Sender<Request>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Watch {
+    pub fn new() -> io::Result<Self> {
+        let (requests, inbox) = mpsc::channel();
+        // Windows cancels overlapping requests when their issuing thread
+        // exits. Discover dependencies from any thread, but open and rearm all
+        // registrations on this one for the entire lifetime of the watcher.
+        let worker = thread::Builder::new()
+            .name("scriptorium filesystem watch".into())
+            .spawn(move || {
+                let mut registrations = Registrations::default();
+                while let Ok(request) = inbox.recv() {
+                    match request {
+                        Request::Add(path, child, response) => {
+                            let _ = response.send(registrations.add(&path, child.as_deref()));
+                        }
+                        Request::Drain(response) => {
+                            let _ = response.send(registrations.drain());
+                        }
+                        Request::Shutdown => break,
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn add(&self, directory: &Path, child: Option<&OsStr>) -> io::Result<()> {
+        self.request(|response| {
+            Request::Add(directory.to_owned(), child.map(OsStr::to_owned), response)
+        })
+    }
+
+    pub fn drain(&self) -> io::Result<Vec<Observation>> {
+        self.request(Request::Drain)
+    }
+
+    fn request<T>(&self, request: impl FnOnce(Sender<io::Result<T>>) -> Request) -> io::Result<T> {
+        let (response, receive) = mpsc::channel();
+        self.requests
+            .send(request(response))
+            .map_err(|_| io::Error::other("filesystem watcher disconnected"))?;
+        receive
+            .recv()
+            .map_err(|_| io::Error::other("filesystem watcher disconnected"))?
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.requests.send(Request::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }

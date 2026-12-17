@@ -118,6 +118,9 @@ impl Watch {
             if FSEventStreamStart(stream.stream) == 0 {
                 return Err(io::Error::other("could not start filesystem event stream"));
             }
+            // Drain the stream's initial backlog before any project path is
+            // registered. Events arriving during capture still invalidate it.
+            FSEventStreamFlushSync(stream.stream);
             Ok(Self(stream))
         }
     }

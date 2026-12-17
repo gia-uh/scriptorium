@@ -112,7 +112,12 @@ mod native_tests {
         fs::write(&source, "first").unwrap();
         let watch = Watch::new().unwrap();
         watch.add(&base, Some(OsStr::new("project"))).unwrap();
-        watch.add(&project, Some(OsStr::new("chapter.md"))).unwrap();
+        thread::scope(|scope| {
+            scope
+                .spawn(|| watch.add(&project, Some(OsStr::new("chapter.md"))).unwrap())
+                .join()
+                .unwrap();
+        });
         fs::write(&source, "second").unwrap();
         observed(&watch, |event| *event == Observation::Change);
         fs::rename(&project, base.join("removed")).unwrap();

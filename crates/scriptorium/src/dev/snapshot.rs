@@ -865,7 +865,18 @@ mod tests {
         fs::write(&b, "# Second\n\nOld beta.\n").unwrap();
         let watch = Watch::new().unwrap();
         let snapshot = Snapshot::capture(&source, &runtime, None, &watch).unwrap();
-        assert!(watch.drain().unwrap().is_empty());
+        let before = watch.drain().unwrap();
+        #[cfg(not(target_os = "macos"))]
+        assert!(before.is_empty());
+        #[cfg(target_os = "macos")]
+        {
+            // FSEvents can deliver a batch from initial fixture activity after
+            // registration. Confirm coverage and the captured baseline before
+            // inducing a later edit within the comparison.
+            use super::super::watch::Observation;
+            assert!(before.iter().all(|event| *event == Observation::Change));
+            assert!(snapshot.verify(&original).unwrap());
+        }
 
         let mut observed = Vec::new();
         assert!(
