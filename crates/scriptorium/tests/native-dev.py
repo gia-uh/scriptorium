@@ -1,4 +1,5 @@
 """Run the built CLI outside the checkout with synthetic preview inputs."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import io
@@ -80,15 +81,17 @@ def verify_windows_acl(path):
 
 
 class Session:
-    def __init__(self, binary, project, runtime, *, live=False):
+    def __init__(self, binary, project, runtime, *, live=False, caller=None):
         env = os.environ.copy()
         env.update(TMP=str(runtime), TEMP=str(runtime), TMPDIR=str(runtime))
         argv = [str(binary), "dev"]
+        if caller is not None:
+            argv.append(str(project / "scriptorium.yaml"))
         if not live:
             argv.append("--no-execute")
         self.process = subprocess.Popen(
             argv,
-            cwd=project, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd=caller or project, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         )
         self.file = None
@@ -98,7 +101,6 @@ class Session:
     def __enter__(self):
         # Use a timer with communicate on failure so a stalled launch cannot
         # leave a child alive or print its captured streams in a traceback.
-        from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as pool:
             try:
                 line = pool.submit(self.process.stdout.readline).result(timeout=15)
@@ -196,8 +198,94 @@ class Session:
         require(status == 200 and expected.encode() in body, "preview content was stale")
         return json.loads(body)
 
-    def export(self, state):
-        return self.request("/export", {"revision": state["revision"], "edition": "pdf"})
+    def export(self, state, edition="pdf"):
+        return self.request("/export", {"revision": state["revision"], "edition": edition})
+
+
+def refused(result, expected):
+    status, body = result
+    require(status == expected and not body.startswith(b"%PDF"),
+            f"expected HTTP {expected} without PDF bytes, got HTTP {status}")
+
+
+def phase(session, name, after):
+    return wait_for(
+        lambda: (state := session.state())["revision"] > after
+        and state["phase"] == name and state,
+        f"revision after {after} did not reach {name}",
+    )
+
+
+def coverage_recovery(binary, root, runtime):
+    project = root / "watched"
+    project.mkdir()
+    manifest = project / "scriptorium.yaml"
+    manifest.write_text(
+        "files: [chapter.md]\noutputs:\n  pdf: {format: pdf}\n  draft: {format: pdf}\n",
+        encoding="utf-8",
+    )
+    chapter = project / "chapter.md"
+    chapter.write_text("# Observation\n\nRetained PDF marker.\n", encoding="utf-8")
+    parked = root / "parked"
+    blocker = root / "blocker"
+    blocker.write_text("A regular file cannot be watched as a directory.", encoding="utf-8")
+    with Session(binary, project, runtime, caller=root) as session:
+        first = session.ready()
+        status, previous_pdf = session.export(first)
+        require(status == 200 and "Retained PDF marker." in text(previous_pdf),
+                "coverage fixture did not establish a good PDF")
+        # Give the first explicit render enough work for the second edition to
+        # stay queued while the watched directory is replaced.
+        chapter.write_text(
+            "# Slow revision\n\n" + "\\newpage\n\n".join(
+                f"Pagination marker {index}.\n\n" for index in range(250)
+            ), encoding="utf-8",
+        )
+        active = session.ready(first["revision"])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rendering = pool.submit(session.export, active)
+            wait_for(lambda: session.state()["rendering"] == {
+                "revision": active["revision"], "edition": "pdf",
+            }, "full render did not start")
+            queued = pool.submit(session.export, active, "draft")
+            wait_for(lambda: session.state()["queuedExports"] == 1,
+                     "second edition did not wait for the active render")
+            project.rename(parked)
+            blocker.rename(project)
+            stale = phase(session, "Rescanning", active["revision"])
+            require(not stale["exportable"] and stale["error"]
+                    and stale["previousBook"] == {"revision": first["revision"], "edition": "pdf"},
+                    "coverage loss did not retain the labeled previous PDF")
+            retained = first["display"]["units"][0]["id"]
+            require(session.request(f"/book/{first['revision']}/pdf/{retained}") == (200, previous_pdf),
+                    "coverage loss did not serve the original bytes under the previous label")
+            refused(rendering.result(timeout=10), 409)
+            refused(queued.result(timeout=10), 409)
+            refused(session.export(stale), 409)
+            # The replacement makes registration fail. Observe the retry
+            # diagnostic change, then hold the fault through another retry.
+            retry = wait_for(lambda: (state := session.state())["phase"] == "Rescanning"
+                             and state["error"] != stale["error"] and state,
+                             "watch registration did not report a failed retry")
+            deadline = time.monotonic() + 1.2
+            while time.monotonic() < deadline:
+                state = session.state()
+                require(state["revision"] == retry["revision"] and state["phase"] == "Rescanning"
+                        and not state["exportable"], "failed retry changed the revision or opened export")
+                time.sleep(0.04)
+            refused(session.export(retry), 409)
+        project.unlink()
+        (parked / chapter.name).write_text("# Observation\n\nRestored PDF marker.\n",
+                                          encoding="utf-8")
+        parked.rename(project)
+        restored = session.ready(active["revision"])
+        require(restored["revision"] >= retry["revision"], "recovery published an obsolete revision")
+        session.preview(restored, "Restored PDF marker.")
+        status, pdf = session.export(restored)
+        require(status == 200 and "Restored PDF marker." in text(pdf)
+                and "Retained PDF marker." not in text(pdf), "coverage recovery exported stale content")
+        print(f"Coverage recovery: previous r{first['revision']}, active r{active['revision']}, "
+              f"retry r{retry['revision']}, restored r{restored['revision']}")
 
 
 def text(pdf):
@@ -258,6 +346,8 @@ def main(binary):
             broken = wait_for(lambda: (state := session.state())["phase"] == "Build failed" and state,
                               "missing chapter did not invalidate the current revision")
             require(not broken["exportable"], "failed build still allowed export")
+            refused(session.export(edited), 409)
+            refused(session.export(broken), 422)
             chapter.write_text("# Native preview\n\nRecovered preview marker.\n", encoding="utf-8")
             restored = session.ready(broken["revision"])
             session.preview(restored, "Recovered preview marker.")
@@ -267,7 +357,8 @@ def main(binary):
                    '<rect width="12" height="12" fill="red"/></svg>')
             external = root / "approved.svg"
             external.write_text(svg, encoding="utf-8")
-            (root / "unlisted.svg").write_text(svg, encoding="utf-8")
+            sibling = root / "unlisted.svg"
+            sibling.write_text(svg.replace("red", "green"), encoding="utf-8")
             (project / "internal.svg").write_text(svg.replace("red", "blue"), encoding="utf-8")
             link = project / "alias.svg"
             link.symlink_to("internal.svg")
@@ -285,7 +376,9 @@ def main(binary):
             denied_status, denied_body = session.request(
                 f"/assets/{with_assets['revision']}/unlisted.svg"
             )
-            require(denied_status == 404 and b"<svg" not in denied_body, "asset IDs granted a sibling")
+            require(denied_status == 404 and b'fill="green"' not in denied_body
+                    and all(b'fill="green"' not in body for _, body in payloads),
+                    "asset IDs granted a sibling")
             link.unlink()
             link.symlink_to("../approved.svg")
             require(session.export(with_assets)[0] == 409, "retarget left the old export usable")
@@ -297,6 +390,38 @@ def main(binary):
             recovered = session.ready(denied["revision"])
             session.preview(recovered, "Internal")
             require(not (project / "book.pdf").exists(), "dev wrote a configured destination")
+            # This trusted direct reference is a separate exact grant.
+            chapter.write_text("# Native preview\n\n![Sibling](../unlisted.svg)\n", encoding="utf-8")
+            direct = session.ready(recovered["revision"])
+            preview = session.preview(direct, "Sibling")
+            require(any(status == 200 and b'fill="green"' in body
+                        for status, body in (session.request(f"/assets/{direct['revision']}/{i}")
+                                             for i in preview["assets"])),
+                    "direct trusted sibling reference did not create an exact grant")
+
+            outside = root / "outside"
+            elsewhere = root / "elsewhere"
+            outside.mkdir()
+            elsewhere.mkdir()
+            (outside / "art.svg").write_text(svg.replace("red", "orange"), encoding="utf-8")
+            (elsewhere / "art.svg").write_text(svg.replace("red", "purple"), encoding="utf-8")
+            indirect = root / "indirect"
+            indirect.symlink_to(outside, target_is_directory=True)
+            chapter.write_text("# Native preview\n\n![Indirect](../indirect/art.svg)\n",
+                               encoding="utf-8")
+            rejected = phase(session, "Build failed", direct["revision"])
+            require("indirect" in rejected["error"] and not rejected["exportable"],
+                    "external path with a linked directory was not diagnosed")
+            refused(session.export(rejected), 422)
+            if os.name == "nt":
+                indirect.rmdir()
+            else:
+                indirect.unlink()
+            indirect.symlink_to(elsewhere, target_is_directory=True)
+            retargeted = phase(session, "Build failed", rejected["revision"])
+            require("indirect" in retargeted["error"] and not retargeted["exportable"],
+                    "external path gained a grant after retargeting")
+            refused(session.export(retargeted), 422)
         chapter.write_text(
             "# Live execution\n\n```python {run echo=false}\n"
             "from pathlib import Path\n"
@@ -316,6 +441,8 @@ def main(binary):
             require(status == 200 and "Updated native helper." in text(pdf)
                     and "Captured native helper." not in text(pdf), "live export used stale helper input")
             require(not (project / ".scriptorium").exists(), "live dev wrote a project cache")
+        if os.name == "nt":
+            coverage_recovery(binary, root, runtime)
     print("Native dev launch, access denial, edit, stale export, clean comparison, recovery and shutdown passed")
 
 

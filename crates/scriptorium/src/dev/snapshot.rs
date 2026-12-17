@@ -235,10 +235,32 @@ fn collect_tree(watch: &Watch, original: &Path, volume: &Path) -> Result<Tree> {
 }
 
 fn collect_file(watch: &Watch, project: &Path, original: &Path, volume: &Path) -> Result<Exact> {
-    coverage(watch_path(watch, &normalized(original)))?;
+    let grant = file_grant(project, original)?;
+    let path = normalized(original);
+    if matches!(grant, Grant::Exact(_)) {
+        // Watch a denied link from its parent so replacing it can recover the
+        // build. Registering a directory watch through it would report lost
+        // coverage indefinitely instead of reporting the denied dependency.
+        let ancestors: Vec<_> = path.ancestors().skip(1).collect();
+        for ancestor in ancestors.into_iter().rev() {
+            if fs::symlink_metadata(ancestor).is_ok_and(|metadata| {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                }
+                #[cfg(not(windows))]
+                metadata.is_symlink()
+            }) {
+                coverage(watch_path(watch, ancestor))?;
+                return Err("external input has a linked directory component".into());
+            }
+        }
+    }
+    coverage(watch_path(watch, &path))?;
     let destination = mirrored(volume, original)?;
     fs::create_dir_all(destination.parent().ok_or("missing capture parent")?)?;
-    let grant = file_grant(project, original)?;
     let observation = grant.read(Some(&destination)).map_err(dependency_error)?;
     Ok(Exact {
         original: original.to_owned(),
