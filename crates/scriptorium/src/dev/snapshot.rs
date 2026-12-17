@@ -36,6 +36,21 @@ fn capture_error(error: io::Error) -> Box<dyn std::error::Error + Send + Sync> {
     }
 }
 
+fn dependency_error(error: io::Error) -> Box<dyn std::error::Error + Send + Sync> {
+    if error.kind() == io::ErrorKind::Interrupted {
+        return CaptureChanged.into();
+    }
+    if error.kind() == io::ErrorKind::PermissionDenied
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::EIO | libc::ENOSPC | libc::EMFILE | libc::ENFILE)
+        )
+    {
+        return CoverageFault(format!("Could not verify a required input: {error}")).into();
+    }
+    error.into()
+}
+
 struct Tree {
     original: PathBuf,
     inventory: Inventory,
@@ -138,7 +153,7 @@ fn collect_file(watch: &Watch, project: &Path, original: &Path, volume: &Path) -
     let destination = mirrored(volume, original)?;
     fs::create_dir_all(destination.parent().ok_or("missing capture parent")?)?;
     let grant = file_grant(project, original)?;
-    let observation = grant.read(Some(&destination))?;
+    let observation = grant.read(Some(&destination)).map_err(dependency_error)?;
     Ok(Exact {
         original: original.to_owned(),
         observation,
@@ -272,7 +287,9 @@ impl Snapshot {
                         fs::create_dir_all(working.parent().ok_or("missing source parent")?)?;
                         fs::copy(dest, working)?;
                     } else {
-                        let selected = file_grant(project, &original)?.read(None)?;
+                        let selected = file_grant(project, &original)?
+                            .read(None)
+                            .map_err(dependency_error)?;
                         let staged = Grant::Root {
                             root: &working_base,
                             relative: working.strip_prefix(&working_base)?,
@@ -416,9 +433,13 @@ impl Snapshot {
                 )
                 .into());
             }
-            let staged = self
-                .stage_file(&original, watch)
-                .map_err(|error| format!("{location}asset {:?}: {error}", asset.url))?;
+            let staged = self.stage_file(&original, watch).map_err(|error| {
+                if error.is::<CoverageFault>() || error.is::<CaptureChanged>() {
+                    error
+                } else {
+                    format!("{location}asset {:?}: {error}", asset.url).into()
+                }
+            })?;
             self.asset_grants.insert(staged);
         }
         Ok(())
@@ -546,7 +567,9 @@ impl Snapshot {
     pub fn stage_file(&mut self, original: &Path, watch: &Watch) -> Result<PathBuf> {
         let working = mirrored(&self.working, original)?;
         if working.is_file() {
-            let observation = file_grant(&self.project, original)?.read(None)?;
+            let observation = file_grant(&self.project, original)?
+                .read(None)
+                .map_err(dependency_error)?;
             let staged = Grant::Root {
                 root: &self.working,
                 relative: working.strip_prefix(&self.working)?,
@@ -754,5 +777,15 @@ mod tests {
                 source.display()
             )],
         );
+    }
+
+    #[test]
+    fn distinguishes_retryable_input_reads_from_stable_asset_denials() {
+        for code in [libc::EIO, libc::EACCES, libc::ENOSPC] {
+            assert!(dependency_error(io::Error::from_raw_os_error(code)).is::<CoverageFault>());
+        }
+        for code in [libc::ENOENT, libc::ELOOP, libc::EXDEV] {
+            assert!(dependency_error(io::Error::from_raw_os_error(code)).is::<io::Error>());
+        }
     }
 }
