@@ -77,6 +77,9 @@ impl<'a> Service<'a> {
         let agent = Agent::config_builder()
             .max_redirects(0)
             .max_redirects_will_error(false)
+            // Each update makes only a few requests. Avoid reusing a socket
+            // while the peer closes its previous response.
+            .max_idle_connections(0)
             .http_status_as_error(false)
             .proxy(None)
             .timeout_resolve(timeout)

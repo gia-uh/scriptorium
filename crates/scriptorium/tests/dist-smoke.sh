@@ -31,7 +31,7 @@ if test "${2:-}" = --migrate; then
         cd "$out"
         source "$out/oracle/.venv/bin/activate"
         test "$(command -v scriptorium)" = "$legacy"
-        scriptorium --version
+        python -c 'from importlib.metadata import version; assert version("scriptorium") == "0.14.0"; print("scriptorium", version("scriptorium"))'
         scriptorium render migration.md --no-execute -o legacy.pdf
         export PATH="$(dirname "$binary"):$PATH"
         hash -r

@@ -677,7 +677,7 @@ def kill_at(binary, argv, cwd, env, checkpoint):
             if pid == child.pid:
                 child.kill()
             else:
-                os.kill(pid, signal.SIGTERM)
+                wait_for_windows_helper_exit(pid, terminate=True)
             stdout, stderr = child.communicate(timeout=10)
         finally:
             if child.poll() is None:
@@ -766,7 +766,7 @@ def binding_cases(target, scratch, paths, basename, key, api, assets, evidence):
         finally:
             replace_fixture_image(binary, original)
             if helper_pid is not None:
-                os.kill(helper_pid, signal.SIGTERM)
+                wait_for_windows_helper_exit(helper_pid, terminate=True)
         matching = with_handoff(binary, ["self", "update"], root, env)
         expected = 0 if state == "saved-outcome" else 1
         assert matching.returncode == expected, (state, matching)
@@ -866,7 +866,7 @@ def windows_handoff_cases(target, scratch, paths, basename, key, api, assets, ev
                     before = len(api.requests)
                     invoke([binary, "--version"], cwd=root, env=env, expected=3, lines=lines)
                     assert int(marker.read_text()) == helper_pid and len(api.requests) == before
-                    os.kill(helper_pid, signal.SIGTERM)
+                    wait_for_windows_helper_exit(helper_pid, terminate=True)
                 # The earlier helper died before image replacement. This
                 # fixture starts a new successful update in a fresh root.
                 settles = with_handoff(binary, ["self", "update"], root, env)
@@ -951,12 +951,10 @@ def brew_case(paths, basename, assets, scratch, evidence):
     (evidence / "homebrew.json").write_text(json.dumps(lines, indent=2), encoding="utf-8")
 
 
-def wait_for_windows_helper_exit(binary):
+def wait_for_windows_helper_exit(pid, *, terminate=False):
     import ctypes
     from ctypes import wintypes
 
-    record = binary.with_name(".scriptorium-update-handoff.json")
-    pid = json.loads(record.read_text(encoding="utf-8"))["helper_pid"]
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
@@ -967,8 +965,11 @@ def wait_for_windows_helper_exit(binary):
     handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
     if not handle:
         assert ctypes.get_last_error() == 87  # The PID no longer identifies a process.
+        assert not terminate, "The helper exited before it could be terminated."
         return
     try:
+        if terminate:
+            os.kill(pid, signal.SIGTERM)
         assert kernel.WaitForSingleObject(handle, 30000) == 0
     finally:
         assert kernel.CloseHandle(handle)
@@ -1005,7 +1006,8 @@ def crash_cases(target, scratch, paths, basename, key, api, assets, evidence):
             while not (binary.parent / ".scriptorium-update-result.json").exists():
                 assert time.monotonic() < deadline, "The helper did not persist its result."
                 time.sleep(0.1)
-            wait_for_windows_helper_exit(binary)
+            handoff = binary.with_name(".scriptorium-update-handoff.json")
+            wait_for_windows_helper_exit(json.loads(handoff.read_bytes())["helper_pid"])
             records.append(kill_at(binary, ["--version"], root, env, checkpoint))
         else:
             records.append(kill_at(binary, ["self", "update"], root, env, checkpoint))
