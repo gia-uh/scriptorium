@@ -47,7 +47,15 @@ def pair(binary):
 
 def invoke(args, *, cwd, env=None, expected=0, lines=None):
     command = [str(arg) for arg in args]
-    child = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=180)
+    try:
+        child = subprocess.run(command, cwd=cwd, env=env, text=True, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=180)
+    except subprocess.TimeoutExpired as timeout:
+        if lines is not None:
+            lines.append({"verb": command[1:], "status": "timeout",
+                          "stdout": (timeout.stdout or b"").decode(errors="replace"),
+                          "stderr": (timeout.stderr or b"").decode(errors="replace")})
+        raise
     if lines is not None:
         lines.append({"verb": command[1:], "status": child.returncode,
                       "stdout": child.stdout, "stderr": child.stderr})
@@ -477,9 +485,13 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     member, executable = archive_member(archive, target)
     for fault in ("format", "traversal", "link", "duplicate", "executable-digest"):
         variant = malformed_archive(target, member, executable, fault)
-        failed(overwrite=variant, edit=lambda manifest: manifest["targets"][0].update(
-            bytes=len(variant), sha256=digest(variant)
-        ))
+        try:
+            failed(overwrite=variant, edit=lambda manifest: manifest["targets"][0].update(
+                bytes=len(variant), sha256=digest(variant)
+            ))
+        except AssertionError as error:
+            error.add_note(f"Signed archive fault: {fault}")
+            raise
         assert not (root / "escape").exists(), fault
     manifest_route = f"/repos/{REPO}/releases/assets/1"
     signature_route = f"/repos/{REPO}/releases/assets/2"
@@ -729,8 +741,18 @@ def binding_cases(target, scratch, paths, basename, key, api, assets, evidence):
         request_count = len(api.requests) + len(assets.requests)
 
         def inventory():
-            return {file.name: digest(file.read_bytes()) for file in binary.parent.iterdir()
-                    if file.is_file() and not file.is_symlink()}
+            files = {}
+            for file in binary.parent.iterdir():
+                if not file.is_file() or file.is_symlink():
+                    continue
+                if file.name == ".scriptorium-update.lock":
+                    # The live Windows helper holds a byte-range lock.
+                    metadata = file.stat()
+                    assert metadata.st_size == 0
+                    files[file.name] = (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns)
+                else:
+                    files[file.name] = digest(file.read_bytes())
+            return files
 
         try:
             for label, image in alternatives.items():
@@ -920,9 +942,36 @@ def brew_case(paths, basename, assets, scratch, evidence):
     assert invoke([binary, "--version"], cwd=scratch, env=env, lines=lines).stdout.strip() == f"scriptorium {NEW}"
     refusal = invoke([binary, "self", "update"], cwd=scratch, env=env, expected=2, lines=lines)
     assert "Homebrew owns this executable" in refusal.stderr
-    invoke([brew, "uninstall", "--ignore-dependencies", "draft/staging/scriptorium"], cwd=scratch, env=env, lines=lines)
+    # Force removes the keg in this private prefix without asking Homebrew
+    # to enumerate every formula while looking for unused config files.
+    assert binary.resolve().is_relative_to(prefix / "Cellar/scriptorium")
+    invoke([brew, "uninstall", "--force", "--formula", "--ignore-dependencies", "scriptorium"],
+           cwd=scratch, env=env, lines=lines)
     assert not binary.exists()
     (evidence / "homebrew.json").write_text(json.dumps(lines, indent=2), encoding="utf-8")
+
+
+def wait_for_windows_helper_exit(binary):
+    import ctypes
+    from ctypes import wintypes
+
+    record = binary.with_name(".scriptorium-update-handoff.json")
+    pid = json.loads(record.read_text(encoding="utf-8"))["helper_pid"]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        assert ctypes.get_last_error() == 87  # The PID no longer identifies a process.
+        return
+    try:
+        assert kernel.WaitForSingleObject(handle, 30000) == 0
+    finally:
+        assert kernel.CloseHandle(handle)
 
 
 def crash_cases(target, scratch, paths, basename, key, api, assets, evidence):
@@ -956,6 +1005,7 @@ def crash_cases(target, scratch, paths, basename, key, api, assets, evidence):
             while not (binary.parent / ".scriptorium-update-result.json").exists():
                 assert time.monotonic() < deadline, "The helper did not persist its result."
                 time.sleep(0.1)
+            wait_for_windows_helper_exit(binary)
             records.append(kill_at(binary, ["--version"], root, env, checkpoint))
         else:
             records.append(kill_at(binary, ["self", "update"], root, env, checkpoint))

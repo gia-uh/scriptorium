@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs::File,
-    io::{Read, Seek, Write},
+    io::{Read, Seek, SeekFrom, Write},
 };
 
 use sha2::{Digest, Sha256};
@@ -38,9 +38,11 @@ fn unique_path(names: &mut HashSet<String>, path: &str, directory: bool) -> Resu
 
 fn extract_zip(archive: impl Read + Seek, target: &Target, output: &mut File) -> Result<bool> {
     let mut archive = zip::ZipArchive::new(archive)?;
+    let start = archive.central_directory_start();
+    let count = archive.len();
     let mut names = HashSet::new();
     let mut found = false;
-    for index in 0..archive.len() {
+    for index in 0..count {
         let mut entry = archive.by_index(index)?;
         let directory = entry.is_dir();
         if entry.is_symlink()
@@ -61,7 +63,33 @@ fn extract_zip(archive: impl Read + Seek, target: &Target, output: &mut File) ->
             found = true;
         }
     }
+    validate_zip_directory(archive.into_inner(), start, count)?;
     Ok(found)
+}
+
+fn validate_zip_directory(mut archive: impl Read + Seek, start: u64, count: usize) -> Result<()> {
+    // ZipArchive indexes members by name. A duplicate can disappear from that
+    // index, so check the central-directory records on disk as well.
+    archive.seek(SeekFrom::Start(start))?;
+    for _ in 0..count {
+        let mut header = [0; 46];
+        archive.read_exact(&mut header)?;
+        if header[..4] != *b"PK\x01\x02" {
+            return Err("The ZIP central directory is invalid.".into());
+        }
+        let variable_length: i64 = header[28..34]
+            .chunks_exact(2)
+            .map(|pair| i64::from(u16::from_le_bytes([pair[0], pair[1]])))
+            .sum();
+        archive.seek(SeekFrom::Current(variable_length))?;
+    }
+    let mut signature = [0; 4];
+    archive.read_exact(&mut signature)?;
+    match &signature {
+        b"PK\x05\x06" | b"PK\x06\x06" => Ok(()),
+        b"PK\x01\x02" => Err("The ZIP archive contains duplicate member entries.".into()),
+        _ => Err("The ZIP central directory has an invalid ending.".into()),
+    }
 }
 
 fn extract_tar(archive: impl Read, target: &Target, output: &mut File) -> Result<bool> {
