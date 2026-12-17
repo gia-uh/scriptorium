@@ -36,8 +36,7 @@ use super::{
 
 pub(super) const OUTCOME: &str = ".scriptorium-update-result.json";
 pub(super) const HANDOFF: &str = ".scriptorium-update-handoff.json";
-const HELPER: &str = ".scriptorium-update-helper.exe";
-const STAGED: &str = ".scriptorium-update-new.exe";
+pub(super) const HELPER: &str = ".scriptorium-update-helper.exe";
 const CONSUMED: &str = ".scriptorium-update-consumed.json";
 
 #[derive(Deserialize, Serialize)]
@@ -281,6 +280,7 @@ pub(super) fn handoff(image: &Path, dir: &Path, journal: &Journal, activate: boo
         return Err(Error::last_os_error().into());
     }
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    super::checkpoint("before-helper");
     let mut child = Command::new(helper)
         .arg("--internal-update-helper")
         .arg(&journal.id)
@@ -319,6 +319,7 @@ pub(super) fn handoff(image: &Path, dir: &Path, journal: &Journal, activate: boo
         eprintln!("The update helper could not start: {error}");
         return Ok(1);
     }
+    super::checkpoint("after-helper-ready");
     eprintln!("The update handoff is pending. Repeat your command after it finishes.");
     Ok(3)
 }
@@ -354,7 +355,7 @@ pub(super) fn helper(current: &Path, id: &str, profile: &Profile) -> Result<u8> 
     }
 
     let (status, diagnostic) = if handoff.activate {
-        let staged = dir.join(STAGED);
+        let staged = dir.join(transaction::STAGED_IMAGE);
         match transaction::activate(&image, dir, &staged, journal) {
             Ok(()) => (0, "The update committed successfully.".into()),
             Err(error) => {
@@ -371,7 +372,8 @@ pub(super) fn helper(current: &Path, id: &str, profile: &Profile) -> Result<u8> 
         (status, "Recovered the interrupted update.".into())
     };
     let journal = transaction::load_journal(&image, dir, profile)?;
+    super::checkpoint("before-outcome");
     save_outcome(dir, &journal, status, diagnostic)?;
-    transaction::clean(dir)?;
+    super::checkpoint("after-outcome");
     Ok(status)
 }

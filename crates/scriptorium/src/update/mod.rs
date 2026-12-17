@@ -78,3 +78,19 @@ pub(crate) fn before_command() -> Result<Option<u8>> {
     }
     transaction::dispatch(&image, update, profile.as_ref())
 }
+
+#[cfg(feature = "staging-update")]
+fn checkpoint(label: &str) {
+    if std::env::var("SCRIPTORIUM_STAGING_PAUSE").as_deref() != Ok(label) {
+        return;
+    }
+    eprintln!("staging update checkpoint {label}");
+    if let Some(path) = std::env::var_os("SCRIPTORIUM_STAGING_PAUSE_FILE") {
+        let _ = std::fs::write(path, std::process::id().to_string());
+    }
+    // The isolated integration fixture terminates this process at this point.
+    std::thread::sleep(std::time::Duration::from_secs(120));
+}
+
+#[cfg(not(feature = "staging-update"))]
+fn checkpoint(_: &str) {}

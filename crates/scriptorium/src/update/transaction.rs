@@ -22,8 +22,11 @@ pub(super) const JOURNAL: &str = ".scriptorium-update.json";
 const LOCK: &str = ".scriptorium-update.lock";
 const OLD_IMAGE: &str = ".scriptorium-update-old";
 const OLD_RECEIPT: &str = ".scriptorium-update-old.json";
-#[cfg(windows)]
-const STAGED_IMAGE: &str = ".scriptorium-update-new.exe";
+pub(super) const STAGED_IMAGE: &str = if cfg!(windows) {
+    ".scriptorium-update-new.exe"
+} else {
+    ".scriptorium-update-new"
+};
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -85,7 +88,8 @@ pub(super) fn dispatch(
         .ok_or("The executable has no installation directory.")?;
     let pending = exists(&dir.join(JOURNAL))?;
     #[cfg(windows)]
-    let saved = exists(&dir.join(super::windows::OUTCOME))?;
+    let saved =
+        exists(&dir.join(super::windows::OUTCOME))? || exists(&dir.join(super::windows::HANDOFF))?;
     #[cfg(not(windows))]
     let saved = false;
     let pending = pending || saved;
@@ -108,7 +112,9 @@ pub(super) fn dispatch(
 
     protected_directory(dir)?;
     if update && !pending {
-        installed_receipt(image, dir)?;
+        installed_receipt(image, dir).map_err(|error| {
+            format!("Unknown or invalid installation: {error} Replace it manually with an independently verified archive.")
+        })?;
     }
     let profile = profile.ok_or("This build has no release public key.")?;
     if pending {
@@ -122,14 +128,7 @@ pub(super) fn dispatch(
     }
     #[cfg(unix)]
     if exists(&dir.join(JOURNAL))? {
-        let journal_path = dir.join(JOURNAL);
-        protected_file(&journal_path)?;
-        let journal: Journal =
-            serde_json::from_slice(&ownership::read_limited(&journal_path, 64 * 1024)?)
-                .map_err(|_| "Pending update state has no valid binding. Recover with the matching build or reinstall.")?;
-        if journal.binding != Binding::new(image, profile) {
-            return Err("Pending update state belongs to another trusted build. Recover with the matching build or reinstall.".into());
-        }
+        let journal = load_journal(image, dir, profile)?;
         let status = match recover(image, dir, &journal) {
             Ok(status) => status,
             Err(error) => {
@@ -139,7 +138,16 @@ pub(super) fn dispatch(
                 return Ok(Some(1));
             }
         };
-        return Ok(if update { Some(status) } else { None });
+        if update {
+            return Ok(Some(status));
+        }
+        if installed_receipt(image, dir).is_err() {
+            eprintln!(
+                "The installation changed during recovery. Repeat the command with the original arguments."
+            );
+            return Ok(Some(1));
+        }
+        return Ok(None);
     }
     if !update {
         return Ok(None);
@@ -147,7 +155,9 @@ pub(super) fn dispatch(
     if let Some(manager) = ownership::manager(&image.canonicalize()?)? {
         return Err(manager.advice().into());
     }
-    let old = installed_receipt(image, dir)?;
+    let old = installed_receipt(image, dir).map_err(|error| {
+        format!("Unknown or invalid installation: {error} Replace it manually with an independently verified archive.")
+    })?;
     match upgrade(image, dir, profile, old) {
         Ok(status) => Ok(Some(status)),
         Err(error) => {
@@ -300,7 +310,10 @@ pub(super) fn replace(
         .as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
     #[cfg(windows)]
-    let _ = mode;
+    {
+        let _ = mode;
+        super::windows_access::make_private(temporary.path())?;
+    }
     write(temporary.as_file_mut())?;
     temporary.as_file().sync_all()?;
     #[cfg(unix)]
@@ -340,17 +353,22 @@ fn installed_pair(image: &Path, dir: &Path) -> Result<(String, Receipt)> {
 }
 
 pub(super) fn clean(dir: &Path) -> Result<()> {
+    super::checkpoint("before-cleanup");
     #[cfg(windows)]
     let names = [
         OLD_IMAGE,
         OLD_RECEIPT,
         STAGED_IMAGE,
+        super::windows::HELPER,
         super::windows::HANDOFF,
         JOURNAL,
     ];
     #[cfg(unix)]
-    let names = [OLD_IMAGE, OLD_RECEIPT, JOURNAL];
+    let names = [OLD_IMAGE, OLD_RECEIPT, STAGED_IMAGE, JOURNAL];
     for name in names {
+        if name == JOURNAL {
+            super::checkpoint("after-backup-cleanup");
+        }
         let path = dir.join(name);
         if exists(&path)? {
             protected_file(&path)?;
@@ -420,10 +438,14 @@ pub(super) fn recover_pair(image: &Path, dir: &Path, journal: &Journal) -> Resul
             }
         }
         if digest != journal.old.sha256 {
+            super::checkpoint("before-rollback-image");
             copy_to(dir, EXECUTABLE, 0o700, &old_image)?;
+            super::checkpoint("after-rollback-image");
         }
         if receipt != journal.old {
+            super::checkpoint("before-rollback-receipt");
             copy_to(dir, RECEIPT, 0o600, &old_receipt)?;
+            super::checkpoint("after-rollback-receipt");
         }
         if installed_pair(image, dir)? != (journal.old.sha256.clone(), journal.old.clone()) {
             return Err(
@@ -534,19 +556,21 @@ fn upgrade(image: &Path, dir: &Path, profile: &Profile, old: Receipt) -> Result<
     };
     copy_to(dir, OLD_IMAGE, 0o600, image)?;
     copy_to(dir, OLD_RECEIPT, 0o600, &dir.join(RECEIPT))?;
+    copy_to(dir, STAGED_IMAGE, 0o700, &staged)?;
+    scratch.close()?;
+    super::checkpoint("before-journal");
+    write_json(dir, JOURNAL, &journal)?;
+    super::checkpoint("after-journal");
     #[cfg(windows)]
     {
-        copy_to(dir, STAGED_IMAGE, 0o700, &staged)?;
-        write_json(dir, JOURNAL, &journal)?;
-        scratch.close()?;
-        return super::windows::handoff(image, dir, &journal, true);
+        super::windows::handoff(image, dir, &journal, true)
     }
     #[cfg(unix)]
     {
-        write_json(dir, JOURNAL, &journal)?;
-        activate(image, dir, &staged, journal)?;
-        scratch.close()?;
+        let version = journal.new.version.clone();
+        activate(image, dir, &dir.join(STAGED_IMAGE), journal)?;
         clean(dir)?;
+        println!("Updated Scriptorium to {version}.");
         Ok(0)
     }
 }
@@ -565,16 +589,21 @@ pub(super) fn activate(
             "The staged or installed files no longer match the verified transaction.".into(),
         );
     }
+    super::checkpoint("before-image");
     copy_to(dir, EXECUTABLE, 0o700, staged)?;
+    super::checkpoint("after-image");
+    super::checkpoint("before-receipt");
     write_json(dir, RECEIPT, &journal.new)?;
+    super::checkpoint("after-receipt");
     if installed_pair(image, dir)? != (journal.new.sha256.clone(), journal.new.clone()) {
         return Err(
             "The activated image and receipt do not match the verified replacement.".into(),
         );
     }
     journal.committed = true;
+    super::checkpoint("before-commit");
     write_json(dir, JOURNAL, &journal)?;
-    println!("Updated Scriptorium to {}.", journal.new.version);
+    super::checkpoint("after-commit");
     Ok(())
 }
 

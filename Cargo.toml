@@ -22,3 +22,6 @@ overflow-checks = false
 [profile.release.package.umbruch]
 opt-level = 1
 codegen-units = 256
+
+[profile.dist]
+inherits = "release"

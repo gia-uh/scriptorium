@@ -15,10 +15,14 @@ use windows_sys::Win32::{
     Foundation::{GENERIC_ALL, GENERIC_WRITE, LocalFree},
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-        Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT},
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+        },
         CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorDacl,
-        GetTokenInformation, IsValidSid, OWNER_SECURITY_INFORMATION, PSID, SECURITY_MAX_SID_SIZE,
-        TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        GetTokenInformation, IsValidAcl, IsValidSid, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
+        TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
     },
     Storage::FileSystem::{
         DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD,
@@ -84,8 +88,7 @@ fn check(path: &Path, directory: bool, require_owner: bool, mask: u32) -> Result
         return Err("An installation path is a reparse point or has an invalid file type.".into());
     }
     let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    let mut token = null_mut();
-    let mut needed = 0;
+    let token_storage = current_user()?;
     let mut owner = null_mut();
     let mut descriptor = Descriptor(null_mut());
     let mut dacl: *mut ACL = null_mut();
@@ -95,25 +98,6 @@ fn check(path: &Path, directory: bool, require_owner: bool, mask: u32) -> Result
     // Windows allocates the named security descriptor with LocalAlloc. The
     // ACL and owner pointers remain valid only while that descriptor lives.
     unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return last_error();
-        }
-        let _token = OwnedHandle::from_raw_handle(token);
-        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed);
-        if needed == 0 {
-            return last_error();
-        }
-        let mut token_storage = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
-        if GetTokenInformation(
-            token,
-            TokenUser,
-            token_storage.as_mut_ptr().cast(),
-            needed,
-            &mut needed,
-        ) == 0
-        {
-            return last_error();
-        }
         let user = (*token_storage.as_ptr().cast::<TOKEN_USER>()).User.Sid;
         let mut system = [0u32; SECURITY_MAX_SID_SIZE as usize / size_of::<u32>()];
         let mut admins = [0u32; SECURITY_MAX_SID_SIZE as usize / size_of::<u32>()];
@@ -154,6 +138,7 @@ fn check(path: &Path, directory: bool, require_owner: bool, mask: u32) -> Result
         if GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted) == 0
             || present == 0
             || dacl.is_null()
+            || IsValidAcl(dacl) == 0
         {
             return Err("An installation path has a missing or null DACL.".into());
         }
@@ -185,4 +170,87 @@ fn check(path: &Path, directory: bool, require_owner: bool, mask: u32) -> Result
 
 unsafe fn trusted(sid: PSID, user: PSID, system: PSID, admins: PSID) -> bool {
     unsafe { EqualSid(sid, user) != 0 || EqualSid(sid, system) != 0 || EqualSid(sid, admins) != 0 }
+}
+
+fn current_user() -> Result<Vec<usize>> {
+    let mut token = null_mut();
+    let mut needed = 0;
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return last_error();
+        }
+        let _token = OwnedHandle::from_raw_handle(token);
+        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed);
+        if needed == 0 {
+            return last_error();
+        }
+        let mut token_storage = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+        if GetTokenInformation(
+            token,
+            TokenUser,
+            token_storage.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        ) == 0
+        {
+            return last_error();
+        }
+        Ok(token_storage)
+    }
+}
+
+pub(super) fn make_private(path: &Path) -> Result<()> {
+    let user = current_user()?;
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut user_string = null_mut();
+    unsafe {
+        if ConvertSidToStringSidW(
+            (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+            &mut user_string,
+        ) == 0
+        {
+            return last_error();
+        }
+        let _sid = Descriptor(user_string.cast());
+        let length = (0..)
+            .take_while(|&index| *user_string.add(index) != 0)
+            .count();
+        let sid = String::from_utf16(std::slice::from_raw_parts(user_string, length))?;
+        let sddl: Vec<_> = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut security = Descriptor(null_mut());
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut security.0,
+            null_mut(),
+        ) == 0
+        {
+            return last_error();
+        }
+        let mut acl = null_mut();
+        let mut present = 0;
+        let mut defaulted = 0;
+        if GetSecurityDescriptorDacl(security.0, &mut present, &mut acl, &mut defaulted) == 0
+            || present == 0
+            || acl.is_null()
+        {
+            return last_error();
+        }
+        let status = SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl,
+            null_mut(),
+        );
+        if status != 0 {
+            return Err(Error::from_raw_os_error(status as i32).into());
+        }
+    }
+    Ok(())
 }

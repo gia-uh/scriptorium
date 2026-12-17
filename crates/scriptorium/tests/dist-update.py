@@ -9,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import platform
+import signal
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 from threading import Thread
+import time
 import zipfile
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -52,10 +54,21 @@ def invoke(args, *, cwd, env=None, expected=0, lines=None):
     return child
 
 
+class Transcript(list):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+
+    def append(self, item):
+        super().append(item)
+        with self.path.open("a", encoding="utf-8") as file:
+            file.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+
 class Service:
-    def __init__(self):
+    def __init__(self, transcript):
         self.routes = {}
-        self.requests = []
+        self.requests = Transcript(transcript)
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -67,10 +80,14 @@ class Service:
                 assert handler.headers.get("Cookie") is None
                 code, payload, headers = self.routes.get(handler.path, (404, b"", {}))
                 handler.send_response(code)
-                handler.send_header("Content-Length", str(len(payload)))
+                if "Content-Length" not in headers:
+                    handler.send_header("Content-Length", str(len(payload)))
                 for name, value in headers.items():
-                    handler.send_header(name, value)
+                    if name != "Delay":
+                        handler.send_header(name, value)
                 handler.end_headers()
+                if "Delay" in headers:
+                    time.sleep(float(headers["Delay"]))
                 try:
                     handler.wfile.write(payload)
                 except (BrokenPipeError, ConnectionResetError):
@@ -254,7 +271,7 @@ def install(target, paths, basename, assets, version, root):
 
 
 def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
-    receipts = []
+    receipts = Transcript(evidence / "commands.jsonl")
     windows = target.endswith("-msvc")
     binary, env = install(target, paths, basename, assets, OLD, scratch / "installed-case")
     original = pair(binary)
@@ -264,13 +281,21 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     def call(*args, expected=0):
         return invoke([binary, *args], cwd=root, env=env, expected=expected, lines=receipts)
 
-    def failed(*, changes=None, **options):
+    def failed(*, changes=None, route=None, discovery_only=False, **options):
         _, _, discovery = serve_release(api, assets, key, archive, target, NEW, **options)
         if changes:
             changes(discovery)
             api.serve(STABLE, json.dumps(discovery).encode())
+        if route:
+            route()
+        before = len(api.requests)
         call("self", "update", expected=1)
         assert pair(binary) == original
+        used = api.requests[before:]
+        assert used[0][0] == STABLE
+        assert all(path == STABLE or path.startswith(f"/repos/{REPO}/releases/assets/") for path, _ in used)
+        if discovery_only:
+            assert len(used) == 1, used
 
     before = len(api.requests)
     assert call("--version").stdout.strip() == f"scriptorium {OLD}"
@@ -281,9 +306,38 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
         lambda discovery: discovery.update(tag_name="1.0.1"),
         lambda discovery: discovery.update(tag_name="v01.0.1"),
         lambda discovery: discovery.update(tag_name="v1.0.1+build"),
+        lambda discovery: discovery.update(tag_name="v1.0.1-rc.1"),
+        lambda discovery: discovery.update(tag_name=False),
+        lambda discovery: discovery.update(prerelease="false"),
+        lambda discovery: discovery.pop("draft"),
+        lambda discovery: discovery.update(assets={}),
+        lambda discovery: discovery["assets"][0].update(id=0),
+        lambda discovery: discovery["assets"][0].update(id="1"),
         lambda discovery: discovery["assets"].append(dict(discovery["assets"][0])),
+        lambda discovery: discovery["assets"][0].update(id=discovery["assets"][1]["id"]),
+        lambda discovery: discovery["assets"][0].update(name=discovery["assets"][1]["name"]),
     ):
-        failed(changes=changes)
+        failed(changes=changes, discovery_only=True)
+    for payload in (b"{", b'{"draft":false,"draft":true}', b"x" * (4 * 1024 * 1024 + 1)):
+        failed(route=lambda: api.serve(STABLE, payload), discovery_only=True)
+    failed(route=lambda: api.serve(STABLE, b"", status=302,
+                                  Location=f"http://127.0.0.1:{assets.port}/latest"),
+           discovery_only=True)
+    api.serve(f"/repos/{REPO}/releases/tags/v{OLD}",
+              json.dumps({"tag_name": "v" + OLD, "assets": [{"name": basename, "id": 99}]}).encode())
+    api.serve(f"/repos/{REPO}/releases/assets/99", (paths[OLD] / basename).read_bytes())
+    for minimum in ("6..8", "6.8x", "6.4294967296", "6.8.0+local"):
+        failed(edit=lambda manifest: manifest["targets"][0].update(min_os=minimum))
+    for edit in (
+        lambda manifest: manifest.update(repo="example/other"),
+        lambda manifest: manifest.update(schema=2),
+        lambda manifest: manifest.update(channel="nightly"),
+        lambda manifest: manifest.update(expires="2026-01-01T00:00:00+00:00"),
+        lambda manifest: manifest["targets"].append(dict(manifest["targets"][0])),
+        lambda manifest: manifest["targets"][0].update(executable="../scriptorium"),
+        lambda manifest: manifest["targets"][0].update(bytes=512 * 1024 * 1024 + 1),
+    ):
+        failed(edit=edit)
     failed(signature=False)
     failed(edit=lambda manifest: manifest.update(expires="2000-01-01T00:00:00Z"))
     failed(edit=lambda manifest: manifest.update(tag="v1.0.2"))
@@ -291,6 +345,55 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     failed(edit=lambda manifest: manifest["targets"][0].update(min_os="999.0"))
     failed(overwrite=b"wrong")
     failed(overwrite=b"wrong", edit=lambda manifest: manifest["targets"][0].update(bytes=5))
+    manifest_route = f"/repos/{REPO}/releases/assets/1"
+    signature_route = f"/repos/{REPO}/releases/assets/2"
+    archive_route = f"/repos/{REPO}/releases/assets/3"
+    failed(route=lambda: api.serve(manifest_route, b"", status=404))
+    failed(route=lambda: api.serve(signature_route, b"x" * 65))
+    failed(route=lambda: api.serve(signature_route, b"x" * 63))
+    failed(route=lambda: api.serve(manifest_route, b"x" * (1024 * 1024 + 1)))
+    failed(route=lambda: api.serve(archive_route, b"x", **{"Content-Length": "1048576"}))
+    failed(route=lambda: api.serve(archive_route, b"x", Delay="33"))
+    for destination in (
+        f"https://127.0.0.1:{assets.port}/archive",
+        f"http://127.0.0.1:{api.port}/archive",
+        f"http://user@127.0.0.1:{assets.port}/archive",
+    ):
+        failed(route=lambda: api.serve(archive_route, b"", status=302, Location=destination))
+
+    def chain():
+        api.serve(archive_route, b"", status=302, Location=f"http://127.0.0.1:{assets.port}/chain")
+        assets.serve("/chain", b"", status=302, Location=f"http://127.0.0.1:{assets.port}/3")
+    failed(route=chain)
+
+    record = binary.parent / RECEIPT
+    for field, value in (("version", NEW), ("target", "false-target"), ("sha256", "0" * 64)):
+        false_receipt = json.loads(original[1])
+        false_receipt[field] = value
+        record.write_text(json.dumps(false_receipt), encoding="utf-8")
+        request_count = len(api.requests)
+        call("self", "update", expected=2)
+        assert len(api.requests) == request_count
+        assert json.loads(record.read_bytes()) == false_receipt
+    record.write_bytes(original[1])
+
+    cargo = root / "cargo-only-record"
+    cargo_bin = cargo / "bin"
+    cargo_bin.mkdir(parents=True)
+    cargo_image = cargo_bin / binary.name
+    shutil.copy2(binary, cargo_image)
+    manager_receipt = json.loads(original[1])
+    manager_receipt["path"] = str(cargo_image.resolve())
+    (cargo_bin / RECEIPT).write_text(json.dumps(manager_receipt), encoding="utf-8")
+    (cargo / ".crates2.json").write_text(json.dumps(
+        {"installs": {f"scriptorium-cli {OLD} (test)": {"bins": [binary.name]}}}
+    ), encoding="utf-8")
+    request_count = len(api.requests)
+    result = invoke([cargo_image, "self", "update"], cwd=root,
+                    env=dict(env, PATH="", CARGO_INSTALL_ROOT=str(cargo)),
+                    expected=2, lines=receipts)
+    assert "Cargo owns this executable" in result.stderr
+    assert len(api.requests) == request_count
 
     manifest, signature, discovery = serve_release(
         api, assets, key, archive, target, NEW, redirect=True
@@ -303,8 +406,6 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
 
     call("self", "update", expected=3 if windows else 0)
     if windows:
-        import time
-
         deadline = time.monotonic() + 30
         outcome = binary.parent / ".scriptorium-update-result.json"
         while not outcome.exists() and time.monotonic() < deadline:
@@ -312,7 +413,8 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
         assert outcome.exists(), "Windows helper did not persist its outcome"
         # Ensure the helper released its lock by waiting through CLI status 3.
         before = len(api.requests)
-        call("self", "update")
+        settled = with_handoff(binary, ["self", "update"], root, env)
+        assert settled.returncode == 0, settled
         assert len(api.requests) == before
 
     assert call("--version").stdout.strip() == f"scriptorium {NEW}"
@@ -329,6 +431,167 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     (evidence / "api-requests.json").write_text(json.dumps(api.requests, indent=2), encoding="utf-8")
 
 
+def arrive(marker, child, seconds=45):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if marker.is_file():
+            value = marker.read_text(encoding="ascii")
+            if value.isdecimal():
+                return int(value)
+        if child.poll() not in (None, 3):
+            stdout, stderr = child.communicate()
+            raise AssertionError(f"Updater ended before crash checkpoint: {stdout} {stderr}")
+        time.sleep(0.05)
+    raise AssertionError(f"Updater did not reach checkpoint {marker.name}")
+
+
+def kill_at(binary, argv, cwd, env, checkpoint):
+    marker = cwd / checkpoint
+    event_env = dict(env, SCRIPTORIUM_STAGING_PAUSE=checkpoint, SCRIPTORIUM_STAGING_PAUSE_FILE=str(marker))
+    with subprocess.Popen(
+        [str(binary), *argv], cwd=cwd, env=event_env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as child:
+        try:
+            pid = arrive(marker, child)
+            if pid == child.pid:
+                child.kill()
+            else:
+                os.kill(pid, signal.SIGTERM)
+            stdout, stderr = child.communicate(timeout=10)
+        finally:
+            if child.poll() is None:
+                child.kill()
+        return dict(checkpoint=checkpoint, initiatingStatus=child.returncode,
+                    helperWasTerminated=pid != child.pid, stdout=stdout, stderr=stderr)
+
+
+def with_handoff(binary, args, cwd, env):
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        process = subprocess.run([str(binary), *args], cwd=cwd, env=env, text=True,
+                                 capture_output=True, timeout=35)
+        if process.returncode != 3:
+            return process
+        time.sleep(0.1)
+    raise AssertionError("Windows helper handoff did not settle")
+
+
+def brew_case(paths, basename, assets, scratch, evidence):
+    host_brew = shutil.which("brew")
+    assert host_brew is not None, "Homebrew is required on the macOS ARM runner"
+    source = invoke([host_brew, "--repository"], cwd=scratch).stdout.strip()
+    prefix = scratch / "isolated-homebrew"
+    invoke(["git", "clone", "--local", "--no-hardlinks", source, prefix], cwd=scratch)
+    brew = prefix / "bin/brew"
+    home = scratch / "brew-home"
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home), HOMEBREW_CACHE=str(home / "cache"),
+               HOMEBREW_LOGS=str(home / "logs"), HOMEBREW_TEMP=str(home / "tmp"),
+               HOMEBREW_NO_ANALYTICS="1", HOMEBREW_NO_AUTO_UPDATE="1",
+               HOMEBREW_NO_INSTALL_FROM_API="1", HOMEBREW_NO_INSTALL_CLEANUP="1",
+               PATH=f"{prefix / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    for variable in ("HOMEBREW_PREFIX", "HOMEBREW_CELLAR", "HOMEBREW_REPOSITORY"):
+        env.pop(variable, None)
+    lines = []
+    invoke([brew, "tap-new", "--no-git", "draft/staging"], cwd=scratch, env=env, lines=lines)
+    tap = Path(invoke([brew, "--repository", "draft/staging"], cwd=scratch, env=env).stdout.strip())
+    assert tap.is_relative_to(prefix), tap
+    formula = paths[NEW] / "scriptorium.rb"
+    source_text = formula.read_text(encoding="utf-8")
+    archive = (paths[NEW] / basename).read_bytes()
+    assert f"http://127.0.0.1:{assets.port}/install/{NEW}/{basename}" in source_text
+    assert digest(archive) in source_text, "The generated formula needs the dist archive checksum."
+    (tap / "Formula").mkdir(exist_ok=True)
+    shutil.copyfile(formula, tap / "Formula/scriptorium.rb")
+    assets.serve(f"/install/{NEW}/{basename}", archive)
+    invoke([brew, "install", "draft/staging/scriptorium"], cwd=scratch, env=env, lines=lines)
+    binary = prefix / "bin/scriptorium"
+    assert invoke([binary, "--version"], cwd=scratch, env=env, lines=lines).stdout.strip() == f"scriptorium {NEW}"
+    refusal = invoke([binary, "self", "update"], cwd=scratch, env=env, expected=2, lines=lines)
+    assert "Homebrew owns this executable" in refusal.stderr
+    invoke([brew, "uninstall", "draft/staging/scriptorium"], cwd=scratch, env=env, lines=lines)
+    assert not binary.exists()
+    (evidence / "homebrew.json").write_text(json.dumps(lines, indent=2), encoding="utf-8")
+
+
+def crash_cases(target, scratch, paths, basename, key, api, assets, evidence):
+    windows = target.endswith("-msvc")
+    archive = paths[NEW] / basename
+    new_digest = digest(archive_member(archive, target)[1])
+    cases = {
+        "before-journal": False,
+        "after-journal": False,
+        "before-image": False,
+        "after-image": False,
+        "before-receipt": False,
+        "after-receipt": False,
+        "before-commit": False,
+        "after-commit": True,
+        "before-cleanup": True,
+        "after-backup-cleanup": True,
+    }
+    if windows:
+        cases.update({"before-helper": False, "after-helper-ready": True,
+                      "before-outcome": True, "after-outcome": True})
+    records = Transcript(evidence / "crash-receipts.jsonl")
+    for checkpoint, committed in cases.items():
+        binary, env = install(target, paths, basename, assets, OLD, scratch / checkpoint)
+        root = binary.parent.parent
+        original = pair(binary)
+        serve_release(api, assets, key, archive, target, NEW)
+        if windows and checkpoint in ("before-cleanup", "after-backup-cleanup"):
+            invoke([binary, "self", "update"], cwd=root, env=env, expected=3)
+            deadline = time.monotonic() + 35
+            while not (binary.parent / ".scriptorium-update-result.json").exists():
+                assert time.monotonic() < deadline, "The helper did not persist its result."
+                time.sleep(0.1)
+            records.append(kill_at(binary, ["--version"], root, env, checkpoint))
+        else:
+            records.append(kill_at(binary, ["self", "update"], root, env, checkpoint))
+        request_count = len(api.requests)
+        first = with_handoff(binary, ["--version"], root, env)
+        assert first.returncode in (0, 1), (checkpoint, first)
+        second = with_handoff(binary, ["--version"], root, env)
+        assert second.returncode == 0, (checkpoint, second)
+        assert len(api.requests) == request_count, checkpoint
+        assert second.stdout.strip() == f"scriptorium {NEW if committed else OLD}"
+        actual = pair(binary)
+        if committed:
+            assert actual[0] == new_digest, checkpoint
+            assert json.loads(actual[1])["version"] == NEW, checkpoint
+        else:
+            assert actual == original, checkpoint
+        records[-1].update(
+            committed=committed, executableSha256=actual[0], receiptSha256=digest(actual[1]),
+            recoveryStderr=first.stderr, repeatedStderr=second.stderr,
+            recoveryStatus=first.returncode, repeatedStatus=second.returncode,
+        )
+        shutil.rmtree(root)
+
+    for checkpoint in (
+        "before-rollback-image", "after-rollback-image",
+        "before-rollback-receipt", "after-rollback-receipt",
+    ):
+        binary, env = install(target, paths, basename, assets, OLD, scratch / checkpoint)
+        root = binary.parent.parent
+        original = pair(binary)
+        serve_release(api, assets, key, archive, target, NEW)
+        records.append(kill_at(binary, ["self", "update"], root, env, "after-receipt"))
+        request_count = len(api.requests)
+        records.append(kill_at(binary, ["--version"], root, env, checkpoint))
+        original_pair = pair(binary)
+        first = with_handoff(binary, ["--version"], root, env)
+        second = with_handoff(binary, ["--version"], root, env)
+        assert first.returncode in (0, 1), (checkpoint, first, original_pair[0])
+        assert second.returncode == 0 and second.stdout.strip() == f"scriptorium {OLD}", second
+        assert pair(binary) == original and len(api.requests) == request_count, checkpoint
+        records[-1].update(recoveryStatus=first.returncode, repeatedStatus=second.returncode,
+                           executableSha256=original[0], receiptSha256=digest(original[1]))
+        shutil.rmtree(root)
+    (evidence / "crash-receipts.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
+
+
 def main():
     dist = Path(sys.argv[1]).resolve()
     target = sys.argv[2]
@@ -337,12 +600,17 @@ def main():
     native_floor(target)
     repo = Path.cwd()
     key = Ed25519PrivateKey.generate()
-    with tempfile.TemporaryDirectory(prefix="scriptorium-stage-") as work, Service() as api, Service() as assets:
+    with (tempfile.TemporaryDirectory(prefix="scriptorium-stage-") as work,
+          Service(evidence / "api-requests.jsonl") as api,
+          Service(evidence / "asset-requests.jsonl") as assets):
         scratch = Path(work).resolve()
         os.chmod(scratch, 0o700)
         paths, basename = build(dist, repo, target, scratch, key, api, assets)
         try:
             run_cases(target, scratch, paths, basename, key, api, assets, evidence)
+            crash_cases(target, scratch, paths, basename, key, api, assets, evidence)
+            if target.endswith("-darwin"):
+                brew_case(paths, basename, assets, scratch, evidence)
         finally:
             for version, artifacts in paths.items():
                 shutil.copytree(artifacts, evidence / version)

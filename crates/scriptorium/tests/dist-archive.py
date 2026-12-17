@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import uuid
 
 
 def check(directory: Path, target: str) -> None:
@@ -45,32 +46,87 @@ def check(directory: Path, target: str) -> None:
         if windows:
             env["SystemRoot"] = os.environ["SystemRoot"]
 
-        def run(*args: str) -> str:
-            return subprocess.check_output(
-                [str(binary), *args], cwd=root, env=env, text=True, timeout=120
+        prefix = []
+        if sys.platform == "darwin":
+            prefix = [
+                "/usr/bin/sandbox-exec", "-p",
+                '(version 1)(allow default)(deny network*)'
+                '(deny file-read* (subpath "/opt/homebrew") (subpath "/Applications")'
+                ' (subpath "/Library/Developer"))',
+            ]
+        rule = f"Scriptorium offline test {uuid.uuid4()}"
+        if windows:
+            subprocess.run(
+                ["pwsh", "-NoProfile", "-Command",
+                 "$ErrorActionPreference = 'Stop'; "
+                 "New-NetFirewallRule -DisplayName $env:SCRIPTORIUM_TEST_RULE "
+                 "-Program $env:SCRIPTORIUM_TEST_BINARY -Direction Outbound -Action Block | Out-Null"],
+                env=dict(os.environ, SCRIPTORIUM_TEST_RULE=rule, SCRIPTORIUM_TEST_BINARY=str(binary)),
+                check=True, timeout=30,
             )
+        try:
+            def call(*args: str):
+                return subprocess.run(
+                    [*prefix, str(binary), *args], cwd=root, env=env, text=True,
+                    capture_output=True, timeout=120,
+                )
 
-        assert run("--version").strip() == "scriptorium 1.0.0-rc.1"
-        refusal = subprocess.run(
-            [str(binary), "self", "update"], cwd=root, env=env, text=True,
-            capture_output=True, timeout=30,
-        )
-        assert refusal.returncode == 2, refusal
-        assert "no release public key" in refusal.stderr, refusal
-        assert not (binary.parent / "scriptorium.install.json").exists()
-        (root / "sample.md").write_text(
-            "# Archive smoke\n\nAn equation $x^2 + y^2 = z^2$.\n\n"
-            "```python export=hello.py\nprint('hello')\n```\n",
-            encoding="utf-8",
-        )
-        run("render", "sample.md", "--no-execute")
-        assert (root / "sample.pdf").read_bytes().startswith(b"%PDF-")
-        run("tangle", "sample.md")
-        assert (root / "hello.py").read_text(encoding="utf-8") == "print('hello')\n"
-        run("render", "sample.md", "--format", "docs", "--no-execute")
-        assert (root / "sample" / "search.json").stat().st_size
-        with binary.open("rb") as stream:
-            print(f"{target} executable SHA256 {hashlib.file_digest(stream, 'sha256').hexdigest()}")
+            def run(*args: str) -> str:
+                output = call(*args)
+                assert output.returncode == 0, (args, output.stdout, output.stderr)
+                return output.stdout
+
+            assert run("--version").strip() == "scriptorium 1.0.0-rc.1"
+            refusal = call("self", "update")
+            assert refusal.returncode == 2, refusal
+            assert "no release public key" in refusal.stderr, refusal
+            assert not (binary.parent / "scriptorium.install.json").exists()
+            pending = binary.parent / ".scriptorium-update.json"
+            pending.write_text("{}", encoding="utf-8")
+            pending_before = pending.read_bytes()
+            for verb in (("--version",), ("self", "update")):
+                refused_state = call(*verb)
+                assert refused_state.returncode == 2, refused_state
+                assert "matching trusted build" in refused_state.stderr
+                assert pending.read_bytes() == pending_before
+                assert not pending.with_name(".scriptorium-update.lock").exists()
+            pending.unlink()
+
+            (root / "sample.md").write_text(
+                "# Archive smoke\n\nAn equation $x^2 + y^2 = z^2$.\n\n"
+                "```python {export=hello.py}\nprint('hello')\n```\n",
+                encoding="utf-8",
+            )
+            run("render", "sample.md", "--no-execute")
+            assert (root / "sample.pdf").read_bytes().startswith(b"%PDF-")
+            run("tangle", "sample.md")
+            assert (root / "hello.py").read_text(encoding="utf-8") == "print('hello')\n"
+            run("render", "sample.md", "--format", "docs", "--no-execute")
+            assert (root / "sample" / "search.json").stat().st_size
+            (root / "slides.md").write_text(
+                "---\ntheme: deck\n---\n\n# First\n\nSlide text.\n\n# Second\n\nSlide math $a+b$.\n",
+                encoding="utf-8",
+            )
+            run("render", "slides.md", "--no-execute")
+            assert (root / "slides.pdf").read_bytes().startswith(b"%PDF-")
+            (root / "execution.md").write_text(
+                "# Missing runtime\n\n```{python}\nprint('hello')\n```\n", encoding="utf-8"
+            )
+            unavailable = call("render", "execution.md")
+            assert unavailable.returncode != 0, unavailable
+            assert "interpreter" in unavailable.stderr and "python" in unavailable.stderr, unavailable
+            assert "execution.md" in unavailable.stderr, unavailable
+            run("render", "execution.md", "--no-execute")
+            with binary.open("rb") as stream:
+                print(f"{target} executable SHA256 {hashlib.file_digest(stream, 'sha256').hexdigest()}")
+        finally:
+            if windows:
+                subprocess.run(
+                    ["pwsh", "-NoProfile", "-Command",
+                     "$ErrorActionPreference = 'Stop'; "
+                     "Remove-NetFirewallRule -DisplayName $env:SCRIPTORIUM_TEST_RULE"],
+                    env=dict(os.environ, SCRIPTORIUM_TEST_RULE=rule), check=True, timeout=30,
+                )
 
 
 if __name__ == "__main__":

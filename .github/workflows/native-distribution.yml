@@ -58,7 +58,11 @@ jobs:
           tool_dir=$(cd "$RUNNER_TEMP/dist-tool" && pwd)
           curl -fsSL "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/$asset" -o "$tool_dir/$asset"
           python -c 'import hashlib, pathlib, sys; assert hashlib.file_digest(pathlib.Path(sys.argv[1]).open("rb"), "sha256").hexdigest() == sys.argv[2]' "$tool_dir/$asset" "$DIST_SHA256"
-          tar -xf "$tool_dir/$asset" -C "$tool_dir"
+          if test "$DIST_EXTENSION" = zip; then
+            python -m zipfile -e "$tool_dir/$asset" "$tool_dir"
+          else
+            tar -xf "$tool_dir/$asset" -C "$tool_dir"
+          fi
           dist=$(find "$tool_dir" -type f \( -name dist -o -name dist.exe \) -print -quit)
           test -n "$dist"
           printf 'DIST_TOOL=%s\n' "$dist" >> "$GITHUB_ENV"
@@ -87,3 +91,46 @@ jobs:
           name: signed-staging-${{ matrix.target }}
           path: ${{ runner.temp }}/staging-evidence/
           retention-days: 7
+
+  cargo-package:
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_BUILD_JOBS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python crates/scriptorium/tests/dist-cargo.py "$RUNNER_TEMP/cargo-package"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cargo-local-package
+          path: ${{ runner.temp }}/cargo-package/
+          retention-days: 7
+
+  linux-offline:
+    needs: archives
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["22.04", "24.04", "26.04"]
+    runs-on: ubuntu-${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/dist-archive
+      - name: Run the Jammy-built executable in a clean offline runtime
+        run: |
+          bash crates/scriptorium/tests/dist-linux-offline.sh \
+            "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" \
+            "${{ matrix.version }}"
