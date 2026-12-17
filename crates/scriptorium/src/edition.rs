@@ -181,44 +181,9 @@ fn build(
         warnings(&publication);
         return Ok(());
     }
-    let stylesheets = match input.metadata.remove("css") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Sequence(values)) => values,
-        Some(value) => vec![value],
-    };
-    let stylesheets = stylesheets
-        .into_iter()
-        .map(|value| {
-            let path = value.as_str().ok_or("css must contain paths")?;
-            let actual = input.asset_base.join(path).canonicalize()?;
-            let logical = actual.strip_prefix(&input.asset_base)?;
-            Ok(Stylesheet {
-                css: fs::read_to_string(&actual)?,
-                path: logical
-                    .to_str()
-                    .ok_or("stylesheet path is not UTF-8")?
-                    .into(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let publication = scriptorium_core::compile_edition(
-        input,
-        &Options {
-            theme,
-            variables: mapping(spec, "vars")?,
-            page: mapping(spec, "page")?,
-            screen: false,
-        },
-        execution,
-        &markers,
-    )?;
-    let job = PrintInput {
-        html: publication.print_html()?,
-        document_path: "book.html".into(),
-        stylesheets,
-        asset_root: publication.input.asset_base.clone(),
-        settings: PrintSettings::default(),
-    };
+    let (options, stylesheets) = print_options(&mut input, spec, theme, None)?;
+    let publication = scriptorium_core::compile_edition(input, &options, execution, &markers)?;
+    let job = print_job(&publication, stylesheets, &publication.input.asset_base)?;
     #[cfg(test)]
     tests::record(&job)?;
     let (pdf, pages) = scriptorium_pdf::render_with_page_count(job)?;
@@ -230,6 +195,62 @@ fn build(
         eprintln!("  ⚠ {}", diagnostic.message);
     }
     Ok(())
+}
+
+pub(crate) fn print_options(
+    input: &mut Input,
+    spec: &Value,
+    theme: Option<String>,
+    staged_root: Option<&Path>,
+) -> Result<(Options, Vec<Stylesheet>)> {
+    let stylesheets = match input.metadata.remove("css") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Sequence(values)) => values,
+        Some(value) => vec![value],
+    };
+    let stylesheets = stylesheets
+        .into_iter()
+        .map(|value| {
+            let path = value.as_str().ok_or("css must contain paths")?;
+            let actual = input.asset_base.join(path).canonicalize()?;
+            let logical = actual.strip_prefix(staged_root.unwrap_or(&input.asset_base))?;
+            Ok(Stylesheet {
+                css: fs::read_to_string(&actual)?,
+                path: logical
+                    .to_str()
+                    .ok_or("stylesheet path is not UTF-8")?
+                    .into(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((
+        Options {
+            theme,
+            variables: mapping(spec, "vars")?,
+            page: mapping(spec, "page")?,
+            screen: false,
+        },
+        stylesheets,
+    ))
+}
+
+pub(crate) fn print_job(
+    publication: &Publication,
+    stylesheets: Vec<Stylesheet>,
+    root: &Path,
+) -> Result<PrintInput> {
+    let relative = publication.input.asset_base.strip_prefix(root)?;
+    let document_path = relative.join("book.html");
+    Ok(PrintInput {
+        html: publication.print_html_under(root)?,
+        document_path: document_path
+            .to_str()
+            .ok_or("print path is not UTF-8")?
+            .to_owned(),
+        stylesheets,
+        asset_root: root.to_owned(),
+        settings: PrintSettings::default(),
+    })
 }
 
 fn warnings(publication: &Publication) {

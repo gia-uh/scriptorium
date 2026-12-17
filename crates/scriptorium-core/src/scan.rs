@@ -230,7 +230,7 @@ pub(crate) fn attributes(info: &str) -> (&str, Vec<String>, Mapping) {
     (name, mods, attrs)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Code {
     pub source: String,
     pub language: String,

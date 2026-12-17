@@ -14,7 +14,7 @@ mod theme;
 mod timeline;
 pub mod web;
 
-pub use execute::Execution;
+pub use execute::{Execution, InterpreterInput, RecordedExecution};
 pub use publication::{Counters, Target, Unit};
 pub use scan::Code;
 pub use source::{Input, Origin, Source, SourceIoError};
@@ -23,7 +23,8 @@ pub use theme::{Theme, template};
 use serde_yaml::{Mapping, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -102,17 +103,114 @@ pub struct Publication {
 
 impl Publication {
     pub fn html(&self) -> Result<String> {
-        render::document(self, &self.theme.css, false)
+        render::document(self, &self.theme.css, false, None, None)
     }
 
     /// Build print HTML with theme URLs usable from the publication asset base.
     pub fn print_html(&self) -> Result<String> {
-        let mut css = theme::print_css(&self.theme, &self.input.asset_base)?;
+        self.print_document(None, &self.input.asset_base)
+    }
+
+    /// Build print HTML with theme URLs rooted at a captured asset volume.
+    pub fn print_html_under(&self, root: &Path) -> Result<String> {
+        self.print_document(None, root)
+    }
+
+    /// Build provisional print HTML rooted at a captured asset volume.
+    pub fn preview_print_under(&self, unit: usize, root: &Path) -> Result<String> {
+        self.preview_document(unit, true, None, root)
+    }
+
+    /// Resolve screen references over the full publication before selecting a
+    /// Web preview. Keep the single-document preprocessing and geometry.
+    pub fn resolve_preview_references(&mut self) {
+        publication::resolve_screen_refs(self);
+    }
+
+    /// Build a Web preview with private compiler provenance on its wrappers.
+    pub fn preview_with_origins(&self, unit: usize, marker: &str) -> Result<String> {
+        self.preview_document(unit, false, Some(marker), &self.input.asset_base)
+    }
+
+    fn preview_document(
+        &self,
+        unit: usize,
+        print: bool,
+        marker: Option<&str>,
+        root: &Path,
+    ) -> Result<String> {
+        let units;
+        let selection = if self.is_deck() {
+            if unit >= render::slides(self).len() {
+                return Err("unknown slide".into());
+            }
+            render::Preview::Slide(unit)
+        } else {
+            units = self.units();
+            let blocks = &units.get(unit).ok_or("unknown chapter")?.blocks;
+            let first = blocks[0];
+            let mut counters = Counters::default();
+            let mut chapter_position = 0;
+            for target in self.targets.values().filter(|target| target.block < first) {
+                counters.chapter = counters.chapter.max(target.counters.chapter);
+                counters.part = counters.part.max(target.counters.part);
+                counters.figure = counters.figure.max(target.counters.figure);
+                counters.audio = counters.audio.max(target.counters.audio);
+                if target.block >= chapter_position {
+                    counters.section = target.counters.section;
+                    chapter_position = target.block;
+                }
+            }
+            render::Preview::Chapter(blocks, counters)
+        };
+        if print {
+            self.print_document(Some(selection), root)
+        } else {
+            render::document(self, &self.theme.css, false, Some(selection), marker)
+        }
+    }
+
+    pub fn is_deck(&self) -> bool {
+        self.theme.metadata.get("mode").and_then(Value::as_str) == Some("deck")
+    }
+
+    pub fn preview_titles(&self) -> Vec<String> {
+        if self.is_deck() {
+            return render::slides(self)
+                .iter()
+                .enumerate()
+                .map(|(index, (_, blocks))| {
+                    blocks
+                        .iter()
+                        .find_map(|block| block.heading.as_ref())
+                        .map_or_else(
+                            || format!("Slide {}", index + 1),
+                            |heading| heading.label.clone(),
+                        )
+                })
+                .collect();
+        }
+        self.units()
+            .iter()
+            .map(|unit| {
+                unit.blocks
+                    .iter()
+                    .find_map(|&index| {
+                        let heading = self.blocks[index].heading.as_ref()?;
+                        (Some(&heading.id) == unit.id.as_ref()).then(|| heading.label.clone())
+                    })
+                    .unwrap_or_else(|| "Front matter".to_owned())
+            })
+            .collect()
+    }
+
+    fn print_document(&self, preview: Option<render::Preview<'_>>, root: &Path) -> Result<String> {
+        let mut css = theme::print_css(&self.theme, root)?;
         css.push_str("\n:where([data-outline-label]){bookmark-label:attr(data-outline-label)}
             :where(p){overflow-wrap:anywhere}
             pre.hl,pre.hl code,.hl pre,.hl pre code,pre.output,.checkpoint pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;hyphens:none}
             .checkpoint pre{font-family:var(--mono-font),monospace;font-size:7.5pt;line-height:1.45}");
-        let mut document = render::document(self, &css, true)?;
+        let mut document = render::document(self, &css, true, preview, None)?;
         let headings: BTreeMap<_, _> = self
             .blocks
             .iter()
@@ -171,9 +269,91 @@ pub fn compile_edition(
     mode: Option<Execution>,
     markers: &BTreeMap<(usize, usize), String>,
 ) -> Result<Publication> {
-    let execution = mode
-        .map(|mode| execute::Session::new(&input, mode))
-        .transpose()?;
+    let evaluation = match mode {
+        Some(mode) => {
+            execute::Evaluation::Execute(Box::new(execute::Session::new(&input, mode)?), None)
+        }
+        None => execute::Evaluation::Disabled,
+    };
+    compile_with_evaluation(input, options, evaluation, markers, true)
+}
+
+/// Compile from a revision's working tree and record the cell outputs.
+/// Generated resources remain in that tree, which the caller must seal
+/// before publishing or reusing the recording.
+pub fn compile_recording_execution(
+    input: Input,
+    options: &Options,
+    mode: Execution,
+    markers: &BTreeMap<(usize, usize), String>,
+) -> Result<(Publication, RecordedExecution)> {
+    compile_recording_in_snapshot(input, options, mode, None, None, markers)
+}
+
+/// Record an edition from a captured working tree while preserving legacy
+/// frozen keys that were derived from the author's original import paths.
+pub fn compile_recording_in_snapshot(
+    input: Input,
+    options: &Options,
+    mode: Execution,
+    original_base: Option<&Path>,
+    cancelled: Option<Arc<AtomicBool>>,
+    markers: &BTreeMap<(usize, usize), String>,
+) -> Result<(Publication, RecordedExecution)> {
+    let mut recording = RecordedExecution::default();
+    let session = Box::new(execute::Session::with_legacy_base(
+        &input,
+        mode,
+        original_base,
+        cancelled,
+    )?);
+    let publication = compile_with_evaluation(
+        input,
+        options,
+        execute::Evaluation::Execute(session, Some(&mut recording)),
+        markers,
+        true,
+    )?;
+    Ok((publication, recording))
+}
+
+/// Compile another edition from the same revision, without executing cells,
+/// reading the legacy freeze cache, or regenerating the recorded resources.
+pub fn compile_replaying_execution(
+    input: Input,
+    options: &Options,
+    recording: &RecordedExecution,
+    markers: &BTreeMap<(usize, usize), String>,
+) -> Result<Publication> {
+    compile_with_evaluation(
+        input,
+        options,
+        execute::Evaluation::Replay(recording, 0),
+        markers,
+        true,
+    )
+}
+
+/// Discover authored asset references before materials are copied into a
+/// development revision. This pass never evaluates document code.
+pub fn discover_preview_assets(input: Input, options: &Options) -> Result<Vec<Asset>> {
+    let publication = compile_with_evaluation(
+        input,
+        options,
+        execute::Evaluation::Disabled,
+        &BTreeMap::new(),
+        false,
+    )?;
+    Ok(publication.assets)
+}
+
+fn compile_with_evaluation(
+    input: Input,
+    options: &Options,
+    execution: execute::Evaluation<'_>,
+    markers: &BTreeMap<(usize, usize), String>,
+    validate_assets: bool,
+) -> Result<Publication> {
     let mut theme = Theme::load(
         options.theme.as_deref().unwrap_or(&input.theme),
         &input.asset_base,
@@ -252,6 +432,7 @@ pub fn compile_edition(
         .into_iter()
         .map(|rendered| (rendered.block, rendered.asset_origins))
         .unzip();
+    context.finish_execution()?;
     let code = context.code;
     media::link_audio(
         &mut blocks,
@@ -260,7 +441,7 @@ pub fn compile_edition(
             .and_then(Value::as_str)
             .unwrap_or(""),
     );
-    let (assets, anchors, references) = index(&input, &blocks, &asset_origins)?;
+    let (assets, anchors, references) = index(&input, &blocks, &asset_origins, validate_assets)?;
     if options.screen {
         blocks
             .iter_mut()
@@ -297,20 +478,26 @@ fn values(value: &Value) -> Vec<&Value> {
 
 type Index = (Vec<Asset>, BTreeMap<String, usize>, Vec<(usize, String)>);
 
-fn index(input: &Input, blocks: &[Block], origins: &[render::AssetOrigins]) -> Result<Index> {
+fn index(
+    input: &Input,
+    blocks: &[Block],
+    origins: &[render::AssetOrigins],
+    validate_assets: bool,
+) -> Result<Index> {
     let mut assets = Vec::new();
     let mut seen = BTreeSet::new();
     let mut anchors = BTreeMap::new();
     let mut references = Vec::new();
     let mut asset = |url: &str, origin: Option<Origin>| -> Result<()> {
-        if theme::external(url) && !url.starts_with("file:") {
+        let discover_absolute = !validate_assets && url.starts_with('/') && !url.starts_with("//");
+        if theme::external(url) && !url.starts_with("file:") && !discover_absolute {
             return Ok(());
         }
         let path = theme::file_url(&input.asset_base, url)?
             .to_file_path()
             .map_err(|_| format!("invalid asset URL {url:?}"))?;
         if seen.insert(path.clone()) {
-            if !path.is_file() {
+            if validate_assets && !path.is_file() {
                 let location = origin
                     .as_ref()
                     .map(|origin| {

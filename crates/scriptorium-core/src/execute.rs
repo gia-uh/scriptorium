@@ -4,12 +4,16 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs::{self, File},
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,6 +26,154 @@ const BUNDLE: &str = "\0SCRIPTORIUM_BUNDLE\0";
 pub enum Execution {
     Run,
     Frozen,
+}
+
+/// Cell results from one compilation, owned by the caller's revision.
+#[derive(Default)]
+pub struct RecordedExecution {
+    cells: Vec<RecordedCell>,
+    frozen_assets: Vec<PathBuf>,
+    elapsed: Duration,
+    interpreters: HashMap<String, InterpreterInput>,
+}
+
+impl RecordedExecution {
+    /// Time spent evaluating or replaying the recorded cells.
+    pub fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+
+    /// Interpreter commands, executable identities, and import paths used
+    /// by live cells in this revision.
+    pub fn interpreters(&self) -> impl Iterator<Item = &InterpreterInput> {
+        self.interpreters.values()
+    }
+
+    /// Generated files referred to by a frozen replay which were unavailable
+    /// in the working tree when it ran.
+    pub fn missing_frozen_assets(&self) -> &[PathBuf] {
+        &self.frozen_assets
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InterpreterInput {
+    pub command: Vec<String>,
+    pub import_paths: Vec<PathBuf>,
+    pub lookup: PathBuf,
+    pub executable: PathBuf,
+    pub digest: [u8; 32],
+}
+
+impl InterpreterInput {
+    pub fn matches(&self) -> io::Result<bool> {
+        match self.lookup.canonicalize() {
+            Ok(executable) if executable == self.executable => {
+                Ok(executable_digest(&executable)? == self.digest)
+            }
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn executable_digest(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = File::open(path)?;
+    let mut digest = Sha256::new();
+    io::copy(&mut file, &mut digest)?;
+    Ok(digest.finalize().into())
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    true
+}
+
+struct RecordedCell {
+    code: Code,
+    output: String,
+    warnings: Vec<String>,
+}
+
+pub(crate) enum Evaluation<'a> {
+    Disabled,
+    Execute(Box<Session>, Option<&'a mut RecordedExecution>),
+    Replay(&'a RecordedExecution, usize),
+}
+
+impl Evaluation<'_> {
+    pub(crate) fn reset(&mut self) {
+        if let Self::Execute(session, _) = self {
+            session.reset();
+        }
+    }
+
+    pub(crate) fn run(
+        &mut self,
+        code: &Code,
+        input: &Input,
+        warnings: &mut Vec<String>,
+    ) -> Result<String> {
+        match self {
+            Self::Disabled => Ok(String::new()),
+            Self::Execute(session, recording) => {
+                if let Some(recording) = recording
+                    && session.mode == Execution::Run
+                    && !recording.interpreters.contains_key(&code.language)
+                {
+                    if let Some(input) = session.interpreter(&code.language)? {
+                        recording.interpreters.insert(code.language.clone(), input);
+                    }
+                }
+                let first = warnings.len();
+                let started = Instant::now();
+                let output = session.run(code, input, warnings)?;
+                if let Some(recording) = recording {
+                    recording.elapsed += started.elapsed();
+                    recording.cells.push(RecordedCell {
+                        code: code.clone(),
+                        output: output.clone(),
+                        warnings: warnings[first..].to_vec(),
+                    });
+                }
+                Ok(output)
+            }
+            Self::Replay(recording, next) => {
+                let cell = recording
+                    .cells
+                    .get(*next)
+                    .filter(|cell| &cell.code == code)
+                    .ok_or("print edition code differs from the recorded compilation")?;
+                *next += 1;
+                warnings.extend_from_slice(&cell.warnings);
+                Ok(cell.output.clone())
+            }
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<()> {
+        if let Self::Execute(session, Some(recording)) = self {
+            recording.frozen_assets = session.missing_frozen_assets.take();
+        }
+        if let Self::Replay(recording, count) = self
+            && *count != recording.cells.len()
+        {
+            return Err("print edition omitted recorded code cells".into());
+        }
+        Ok(())
+    }
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -133,6 +285,8 @@ pub(crate) struct Session {
     mode: Execution,
     salts: Option<Vec<String>>,
     interval: usize,
+    missing_frozen_assets: RefCell<Vec<PathBuf>>,
+    cancelled: Option<Arc<AtomicBool>>,
 }
 
 impl Drop for Session {
@@ -145,6 +299,15 @@ impl Drop for Session {
 
 impl Session {
     pub(crate) fn new(input: &Input, mode: Execution) -> Result<Self> {
+        Self::with_legacy_base(input, mode, None, None)
+    }
+
+    pub(crate) fn with_legacy_base(
+        input: &Input,
+        mode: Execution,
+        original_base: Option<&Path>,
+        cancelled: Option<Arc<AtomicBool>>,
+    ) -> Result<Self> {
         let settings = input
             .metadata
             .get("execute")
@@ -204,9 +367,14 @@ impl Session {
                 );
             }
         }
+        let key_base = if mode == Execution::Frozen {
+            original_base.unwrap_or(&base)
+        } else {
+            &base
+        };
         let mut search = Vec::new();
         if let Some(root) = &input.code_root {
-            search.push(crate::tangle::directory(&base.join(root))?);
+            search.push(crate::tangle::directory(&key_base.join(root))?);
         }
         if let Some(paths) = get("pythonpath") {
             for path in paths
@@ -214,7 +382,7 @@ impl Session {
                 .ok_or("execute.pythonpath must be a sequence")?
             {
                 search.push(crate::tangle::directory(
-                    &base.join(path.as_str().ok_or("expected an import path")?),
+                    &key_base.join(path.as_str().ok_or("expected an import path")?),
                 )?);
             }
         }
@@ -263,7 +431,36 @@ impl Session {
             mode,
             salts,
             interval: 0,
+            missing_frozen_assets: RefCell::default(),
+            cancelled,
         })
+    }
+
+    fn interpreter(&self, language: &str) -> Result<Option<InterpreterInput>> {
+        let Some(command) = self.cmd.get(language) else {
+            return Ok(None);
+        };
+        let bin = Path::new(&command[0]);
+        let lookup = if bin.is_absolute() || bin.components().count() > 1 {
+            Some(self.cwd.join(bin))
+        } else {
+            let paths = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&paths)
+                .map(|path| self.cwd.join(path).join(bin))
+                .find(|path| is_executable(path))
+        };
+        let Some(lookup) = lookup else {
+            return Ok(None);
+        };
+        let executable = lookup.canonicalize()?;
+        let digest = executable_digest(&executable)?;
+        Ok(Some(InterpreterInput {
+            command: command.clone(),
+            import_paths: self.execution_search.clone(),
+            lookup,
+            executable,
+            digest,
+        }))
     }
 
     pub(crate) fn reset(&mut self) {
@@ -358,15 +555,7 @@ impl Session {
             if self.bytecode_prefix.is_none() {
                 self.bytecode_prefix = Some(execution_directory(&self.base)?);
             }
-            let result = subprocess(
-                cmd,
-                &program,
-                &self.cwd,
-                &self.execution_search,
-                self.bytecode_prefix.as_deref().unwrap(),
-                self.timeout,
-                driven,
-            )?;
+            let result = subprocess(self, cmd, &program, driven)?;
             self.cache.insert(
                 key,
                 json!({"stdout":result.stdout, "stderr":result.stderr, "failed":result.failed,
@@ -506,6 +695,7 @@ impl Session {
             let path = self.cwd.join(&rel);
             let valid = fs::read(&path).is_ok_and(|existing| existing == bytes);
             if !valid && self.mode == Execution::Frozen {
+                self.missing_frozen_assets.borrow_mut().push(path);
                 warnings.push(format!("{loc}missing or changed generated asset {rel}"));
                 continue;
             }
@@ -619,14 +809,27 @@ fn atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn subprocess(
+    session: &Session,
     cmd: &[String],
     program: &str,
-    cwd: &Path,
-    search: &[PathBuf],
-    bytecode_prefix: &Path,
-    timeout: Duration,
     driven: bool,
 ) -> Result<CellResult> {
+    let cwd = &session.cwd;
+    let search = &session.execution_search;
+    let bytecode_prefix = session
+        .bytecode_prefix
+        .as_deref()
+        .expect("cell bytecode directory");
+    let timeout = session.timeout;
+    let cancelled = || {
+        session
+            .cancelled
+            .as_ref()
+            .is_some_and(|active| active.load(Ordering::Relaxed))
+    };
+    if cancelled() {
+        return Err("preview execution was cancelled".into());
+    }
     let mut files = Vec::new();
     let result = (|| {
         for _ in 0..3 {
@@ -661,7 +864,7 @@ fn subprocess(
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if start.elapsed() >= timeout {
+            if cancelled() || start.elapsed() >= timeout {
                 #[cfg(unix)]
                 unsafe {
                     // The child was placed in a new group whose ID is its PID.
@@ -669,6 +872,9 @@ fn subprocess(
                 }
                 let _ = child.kill();
                 child.wait()?;
+                if cancelled() {
+                    return Err("preview execution was cancelled".into());
+                }
                 return Err(format!("block timed out after {}s", timeout.as_secs_f64()).into());
             }
             thread::sleep(Duration::from_millis(5));

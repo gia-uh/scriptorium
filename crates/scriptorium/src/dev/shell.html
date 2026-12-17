@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scriptorium dev</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif }
+  * { box-sizing: border-box }
+  body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column }
+  header { padding: .8rem 1rem; border-bottom: 1px solid GrayText }
+  header h1 { font-size: 1.2rem; margin: 0 0 .45rem }
+  #controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem }
+  [hidden] { display: none !important }
+  select, button { font: inherit; max-width: 100%; padding: .3rem .45rem }
+  p { margin: .55rem 0 }
+  #errors { white-space: pre-wrap; overflow-wrap: anywhere }
+  #preview { position: relative; flex: 1; min-height: 55vh }
+  iframe { position: absolute; width: 100%; height: 100%; inset: 0; border: 0; background: white }
+  #empty { padding: 1rem }
+</style>
+</head>
+<body>
+<header>
+<h1>Scriptorium dev</h1>
+<p id="reopen">Reopen the private link from the session file shown by scriptorium dev</p>
+<div id="session" hidden>
+  <div id="controls">
+    <label>Unit <select id="unit"></select></label>
+    <label>Print edition <select id="edition"></select></label>
+    <label>View <select id="view"><option value="web">Web</option><option value="chapter">Chapter PDF</option><option value="book">Book PDF</option></select></label>
+    <button id="export" disabled>Export PDF</button>
+  </div>
+  <p id="status" role="status"></p>
+  <p id="result" aria-live="polite"></p>
+  <p id="limitation">Checked file by file. Concurrent saves may appear in the next revision.</p>
+  <p id="ambient" hidden>Document code can read outside the captured working tree. Changes to those inputs are seen only when code runs again.</p>
+  <p id="errors" role="alert" hidden></p>
+</div>
+</header>
+<main id="preview"></main>

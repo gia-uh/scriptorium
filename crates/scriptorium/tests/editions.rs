@@ -295,3 +295,51 @@ fn unsupported_timeline_metadata_warns_without_losing_inline_events() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("multiple timeline placeholders"));
     assert!(!root.join("invalid").exists());
 }
+
+#[test]
+fn revision_editions_share_cell_output_without_running_the_interpreter_again() {
+    use scriptorium_core::{
+        Execution, Input, Options, compile_recording_execution, compile_replaying_execution,
+    };
+    use std::{collections::BTreeMap, fs};
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("note.md");
+    let count = directory.path().join("executions");
+    fs::write(
+        &source,
+        r#"# Local preview
+
+```python {run echo=false}
+from pathlib import Path
+with Path("executions").open("a") as log:
+    log.write("ran\n")
+print(Path("ambient.txt").read_text())
+```
+"#,
+    )
+    .unwrap();
+    fs::write(directory.path().join("ambient.txt"), "Recorded result").unwrap();
+    let input = Input::load(&source).unwrap();
+    let marks = BTreeMap::new();
+    let (screen, recording) =
+        compile_recording_execution(input.clone(), &Options::default(), Execution::Run, &marks)
+            .unwrap();
+    assert!(screen.html().unwrap().contains("Recorded result"));
+
+    fs::write(directory.path().join("ambient.txt"), "Changed result").unwrap();
+    fs::remove_dir_all(directory.path().join(".scriptorium")).unwrap();
+    let print = compile_replaying_execution(input.clone(), &Options::default(), &recording, &marks)
+        .unwrap();
+    let html = print.print_html().unwrap();
+    assert!(html.contains("Recorded result"));
+    assert!(!html.contains("Changed result"));
+    assert_eq!(fs::read_to_string(&count).unwrap(), "ran\n");
+    assert!(!directory.path().join(".scriptorium").exists());
+
+    let mut changed = input;
+    changed.markdown = changed.markdown.replace("ambient.txt", "different.txt");
+    let rejected = compile_replaying_execution(changed, &Options::default(), &recording, &marks);
+    assert!(rejected.unwrap_err().to_string().contains("differs"));
+    assert_eq!(fs::read_to_string(&count).unwrap(), "ran\n");
+}

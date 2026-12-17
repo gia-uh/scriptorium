@@ -171,6 +171,33 @@ scriptorium render scriptorium.yaml --only pocket   # one (repeatable)
 
 `-o` works only when a single output is being built.
 
+### Previewing edits
+
+On Linux, use the native command to preview a project while you edit.
+
+```bash
+scriptorium dev
+scriptorium dev chapter.md --no-execute
+```
+
+With no input, the command opens `scriptorium.yaml` in the current directory.
+It listens on loopback. Open the private link printed in your terminal, or
+copy it from the launch file whose path the command prints. Keep the link
+private. To reopen the preview after a browser reload, use the link again.
+
+Web opens on the first visible chapter or slide. Use the view selector for a
+provisional chapter PDF or the full book PDF. The print edition selector
+controls pagination and export. Export PDF downloads the selected edition for
+the displayed revision. If the source changes before the export commits, wait
+for the new revision and click again. Dev saves downloads through the browser,
+so the project's configured output files are available for ordinary builds.
+
+Live execution uses a private working copy. A program can still read host
+inputs such as the clock or a file it opens by an absolute path. Those inputs
+are sampled during execution and changes to them do not trigger rebuilds.
+Use `--no-execute` to skip evaluation or `--frozen` to read recorded results.
+Press Ctrl+C to stop the session and remove its private launch file.
+
 ### The HTML book
 
 An output with `format: html` writes a static directory that reads like an

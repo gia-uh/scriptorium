@@ -1,4 +1,6 @@
 mod checkpoint;
+#[cfg(target_os = "linux")]
+mod dev;
 mod edition;
 
 use scriptorium_core::{
@@ -33,12 +35,18 @@ fn run() -> Result<u8> {
             [Some(arg), None]
         })
         .flatten();
-    let verb = args.next().ok_or("expected tangle, build or render")?;
+    let verb = args.next().ok_or("expected tangle, build, render or dev")?;
     if matches!(verb.as_str(), "-h" | "--help") {
         println!(
-            "usage: scriptorium [-h] {{render,tangle,build}} ...\n\n  render   render a Markdown file to PDF or HTML\n  tangle   extract export= code blocks to source files\n  build    render a project manifest"
+            "usage: scriptorium [-h] {{render,tangle,build,dev}} ...\n\n  render   render a Markdown file to PDF or HTML\n  tangle   extract export= code blocks to source files\n  build    render a project manifest\n  dev      preview edits and export a complete PDF"
         );
         return Ok(0);
+    }
+    if verb == "dev" {
+        #[cfg(target_os = "linux")]
+        return dev::run(args);
+        #[cfg(not(target_os = "linux"))]
+        return Err("dev requires Linux filesystem observation support".into());
     }
     let tangle = verb == "tangle";
     if !tangle && !matches!(verb.as_str(), "build" | "render") {

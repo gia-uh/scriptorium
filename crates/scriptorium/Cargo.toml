@@ -13,3 +13,16 @@ serde_yaml = "0.9.34"
 url = "2.5"
 tempfile = "3"
 zip = { version = "4.6", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+base64 = "0.22"
+cssparser = "0.38"
+getrandom = "0.4"
+html5ever = "0.40"
+libc = "0.2"
+markup5ever_rcdom = "0.40.1"
+percent-encoding = "2.3"
+serde_json = "1"
+tiny_http = "0.12"
+rustix = { version = "1.1", features = ["fs"] }
+sha2 = "0.10"

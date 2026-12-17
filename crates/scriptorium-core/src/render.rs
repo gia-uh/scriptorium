@@ -78,7 +78,7 @@ pub(crate) struct Compiler<'a> {
     cursors: BTreeMap<String, usize>,
     pub code: Vec<Code>,
     pub markers: &'a BTreeMap<(usize, usize), String>,
-    execution: Option<crate::execute::Session>,
+    execution: crate::execute::Evaluation<'a>,
     output: Option<RenderedBlock>,
 }
 
@@ -92,7 +92,7 @@ impl<'a> Compiler<'a> {
         theme: &'a Theme,
         meta: &'a Mapping,
         warnings: &'a mut Vec<String>,
-        execution: Option<crate::execute::Session>,
+        execution: crate::execute::Evaluation<'a>,
     ) -> Self {
         Self {
             input,
@@ -113,6 +113,10 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    pub fn finish_execution(&mut self) -> Result<()> {
+        self.execution.finish()
+    }
+
     pub fn blocks(
         &mut self,
         text: &str,
@@ -128,9 +132,7 @@ impl<'a> Compiler<'a> {
             );
             match node.kind {
                 scan::Kind::Break => {
-                    if let Some(execution) = &mut self.execution {
-                        execution.reset();
-                    }
+                    self.execution.reset();
                     blocks.push(
                         Block {
                             page_break: true,
@@ -388,33 +390,31 @@ impl<'a> Compiler<'a> {
                     );
                 }
                 if code.run {
-                    if let Some(execution) = &mut self.execution {
-                        let output = execution.run(&code, self.input, self.warnings)?;
-                        if !output.is_empty() {
-                            let parsed = crate::html::markdown_input(&output, MARKDOWN_OPTIONS);
-                            let events = Parser::new_ext(&parsed, MARKDOWN_OPTIONS)
-                                .into_offset_iter()
-                                .map(|(event, range)| {
-                                    if matches!(event, Event::Html(_))
-                                        && parsed[range.clone()] != output[range.clone()]
-                                    {
-                                        (Event::Html(output[range.clone()].into()), range)
-                                    } else {
-                                        (event, range)
-                                    }
-                                })
-                                .collect::<Vec<_>>();
-                            let html =
-                                self.fragment(&events, &output, None, &mut AssetOrigins::new())?;
-                            self.output = Some(
-                                Block {
-                                    html,
-                                    origin: block.origin.clone(),
-                                    ..Block::default()
+                    let output = self.execution.run(&code, self.input, self.warnings)?;
+                    if !output.is_empty() {
+                        let parsed = crate::html::markdown_input(&output, MARKDOWN_OPTIONS);
+                        let events = Parser::new_ext(&parsed, MARKDOWN_OPTIONS)
+                            .into_offset_iter()
+                            .map(|(event, range)| {
+                                if matches!(event, Event::Html(_))
+                                    && parsed[range.clone()] != output[range.clone()]
+                                {
+                                    (Event::Html(output[range.clone()].into()), range)
+                                } else {
+                                    (event, range)
                                 }
-                                .into(),
-                            );
-                        }
+                            })
+                            .collect::<Vec<_>>();
+                        let html =
+                            self.fragment(&events, &output, None, &mut AssetOrigins::new())?;
+                        self.output = Some(
+                            Block {
+                                html,
+                                origin: block.origin.clone(),
+                                ..Block::default()
+                            }
+                            .into(),
+                        );
                     }
                 }
                 block.code = Some(self.code.len());
@@ -865,7 +865,18 @@ fn css_content(text: &str, meta: &Mapping) -> String {
         .join(" ")
 }
 
-pub(crate) fn document(publication: &Publication, theme_css: &str, print: bool) -> Result<String> {
+pub(crate) enum Preview<'a> {
+    Chapter(&'a [usize], crate::Counters),
+    Slide(usize),
+}
+
+pub(crate) fn document(
+    publication: &Publication,
+    theme_css: &str,
+    print: bool,
+    preview: Option<Preview<'_>>,
+    marker: Option<&str>,
+) -> Result<String> {
     let theme = &publication.theme;
     let meta = &publication.metadata;
     let page = theme.metadata.get("page");
@@ -989,11 +1000,29 @@ pub(crate) fn document(publication: &Publication, theme_css: &str, print: bool) 
         escape(&title)
     );
     if deck {
-        emit_slides(publication, &mut out);
+        let selected = match preview {
+            Some(Preview::Slide(index)) => Some(index),
+            _ => None,
+        };
+        emit_slides(publication, &mut out, selected, marker);
         out.push_str("</body></html>");
         return Ok(out);
     }
-    for block in &publication.blocks {
+    let chapter = match preview {
+        Some(Preview::Chapter(blocks, counters)) => Some((blocks, counters)),
+        _ => None,
+    };
+    if let Some((_, counters)) = chapter {
+        out.push_str(&format!(
+            "<section style=\"counter-reset: chapter {} section {} part {} figure {} audio {}\">",
+            counters.chapter, counters.section, counters.part, counters.figure, counters.audio
+        ));
+    }
+    for (index, block) in publication.blocks.iter().enumerate() {
+        if chapter.is_some_and(|(blocks, _)| blocks.binary_search(&index).is_err()) {
+            continue;
+        }
+        let origin = preview_origin(marker, index);
         if block.page_break {
             out.push_str("<div class=\"pagebreak\"></div>");
         } else if let Some(title) = &block.contents {
@@ -1007,15 +1036,21 @@ pub(crate) fn document(publication: &Publication, theme_css: &str, print: bool) 
                 .and_then(Value::as_str)
                 .unwrap_or("");
             out.push_str(&format!(
-                "<div class=\"page {}\" style=\"page:master-{}\">{}</div>",
+                "<div class=\"page {}\" style=\"page:master-{}\"{origin}>{}</div>",
                 escape(classes),
                 escape(master),
                 block.html
             ));
         } else if !block.html.trim().is_empty() {
             let class = if block.keep { "unit keep" } else { "unit" };
-            out.push_str(&format!("<div class=\"{class}\">{}</div>", block.html));
+            out.push_str(&format!(
+                "<div class=\"{class}\"{origin}>{}</div>",
+                block.html
+            ));
         }
+    }
+    if chapter.is_some() {
+        out.push_str("</section>");
     }
     // Umbruch resolves margin faces before running strings are known. Register
     // their glyphs in the same font and language context without painting text
@@ -1076,7 +1111,7 @@ fn emit_contents(
     }
 }
 
-fn emit_slides(publication: &Publication, out: &mut String) {
+pub(crate) fn slides(publication: &Publication) -> Vec<(&str, Vec<&Block>)> {
     let mut slides = Vec::<(&str, Vec<&Block>)>::new();
     if publication
         .metadata
@@ -1110,6 +1145,22 @@ fn emit_slides(publication: &Publication, out: &mut String) {
         }
     }
     flush(&mut slides, &mut pending);
+    slides
+}
+
+fn preview_origin(marker: Option<&str>, index: usize) -> String {
+    marker.map_or_else(String::new, |marker| {
+        format!(" data-preview-source=\"{}-{index}\"", escape(marker))
+    })
+}
+
+fn emit_slides(
+    publication: &Publication,
+    out: &mut String,
+    selected: Option<usize>,
+    marker: Option<&str>,
+) {
+    let slides = slides(publication);
     let slide_targets = slides
         .iter()
         .enumerate()
@@ -1124,6 +1175,9 @@ fn emit_slides(publication: &Publication, out: &mut String) {
         .collect();
     let total = slides.len();
     for (i, (kind, blocks)) in slides.into_iter().enumerate() {
+        if selected.is_some_and(|selected| selected != i) {
+            continue;
+        }
         out.push_str(&format!("<div class=\"slide {}\">", escape(kind)));
         if kind == "title" && blocks.is_empty() {
             if let Some(layout) = publication.theme.masters.get("title") {
@@ -1132,7 +1186,20 @@ fn emit_slides(publication: &Publication, out: &mut String) {
         } else if let [block] = blocks.as_slice()
             && block.master.is_some()
         {
-            out.push_str(&block.html);
+            if let Some(marker) = marker {
+                let index = publication
+                    .blocks
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, *block))
+                    .unwrap();
+                out.push_str(&format!(
+                    "<div{}>{}</div>",
+                    preview_origin(Some(marker), index),
+                    block.html
+                ));
+            } else {
+                out.push_str(&block.html);
+            }
         } else {
             out.push_str(&format!(
                 "<div class=\"slide-body\" data-fixed-frame=\"{}\">",
@@ -1142,7 +1209,17 @@ fn emit_slides(publication: &Publication, out: &mut String) {
                 if let Some(title) = &block.contents {
                     emit_contents(publication, title, Some(&slide_targets), out);
                 } else {
-                    out.push_str(&format!("<div class=\"unit\">{}</div>", block.html));
+                    let origin = if let Some(marker) = marker {
+                        let index = publication
+                            .blocks
+                            .iter()
+                            .position(|candidate| std::ptr::eq(candidate, block))
+                            .unwrap();
+                        preview_origin(Some(marker), index)
+                    } else {
+                        String::new()
+                    };
+                    out.push_str(&format!("<div class=\"unit\"{origin}>{}</div>", block.html));
                 }
             }
             out.push_str(&format!(
