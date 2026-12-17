@@ -226,10 +226,6 @@ def coverage_recovery(binary, root, runtime):
     )
     chapter = project / "chapter.md"
     chapter.write_text("# Observation\n\nRetained PDF marker.\n", encoding="utf-8")
-    (project / "shape.svg").write_text(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
-        '<rect width="10" height="10" fill="red"/></svg>', encoding="utf-8",
-    )
     parked = root / "parked"
     blocker = root / "blocker"
     blocker.write_text("A regular file cannot be watched as a directory.", encoding="utf-8")
@@ -241,15 +237,11 @@ def coverage_recovery(binary, root, runtime):
         # Give the first explicit render enough work for the second edition to
         # stay queued while the watched directory is replaced.
         chapter.write_text(
-            "# Slow revision\n\n![Shape](shape.svg)\n\n" + "\\newpage\n\n".join(
+            "# Slow revision\n\n" + "\\newpage\n\n".join(
                 f"Pagination marker {index}.\n\n" for index in range(250)
             ), encoding="utf-8",
         )
         active = session.ready(first["revision"])
-        preview = session.preview(active, "Shape")
-        old_assets = [f"/assets/{active['revision']}/{i}" for i in preview["assets"]]
-        require(old_assets and all(session.request(path)[0] == 200 for path in old_assets),
-                "coverage fixture did not establish the active asset map")
         with ThreadPoolExecutor(max_workers=2) as pool:
             rendering = pool.submit(session.export, active)
             wait_for(lambda: session.state()["rendering"] == {
@@ -258,13 +250,20 @@ def coverage_recovery(binary, root, runtime):
             queued = pool.submit(session.export, active, "draft")
             wait_for(lambda: session.state()["queuedExports"] == 1,
                      "second edition did not wait for the active render")
+            # The bundled font assets exercise the active map without
+            # altering the slow print job's inputs or adding file watches.
+            preview = session.preview(active, "Pagination marker")
+            require(preview["assets"], "coverage fixture lacked a bundled preview asset")
+            old_asset = f"/assets/{active['revision']}/{preview['assets'][0]}"
+            require(session.request(old_asset)[0] == 200,
+                    "coverage fixture did not establish the active asset map")
             project.rename(parked)
             blocker.rename(project)
             stale = phase(session, "Rescanning", active["revision"])
             require(not stale["exportable"] and stale["error"]
                     and stale["previousBook"] == {"revision": first["revision"], "edition": "pdf"},
                     "coverage loss did not retain the labeled previous PDF")
-            require(all(session.request(path) == (404, b"Asset unavailable") for path in old_assets),
+            require(session.request(old_asset) == (404, b"Asset unavailable"),
                     "coverage loss left the old asset map accessible")
             retained = first["display"]["units"][0]["id"]
             require(session.request(f"/book/{first['revision']}/pdf/{retained}") == (200, previous_pdf),
