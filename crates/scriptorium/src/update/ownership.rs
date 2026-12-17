@@ -108,12 +108,14 @@ fn cargo_owner(image: &Path) -> Result<bool> {
     let mut roots = HashSet::new();
     roots.extend(configured);
     roots.extend(default);
-    if let Some(bin) = cargo.as_deref().and_then(Path::parent)
-        && bin.file_name().is_some_and(|name| name == "bin")
-        && let Some(root) = bin.parent()
-    {
-        roots.insert(root.to_owned());
-    }
+    let tool_root = cargo.as_deref().and_then(Path::parent).and_then(|bin| {
+        if bin.file_name().is_some_and(|name| name == "bin") {
+            bin.parent()
+        } else {
+            None
+        }
+    });
+    roots.extend(tool_root.map(Path::to_owned));
     if let Some(bin) = image.parent()
         && bin.file_name().is_some_and(|name| name == "bin")
         && let Some(root) = bin.parent()
@@ -123,7 +125,9 @@ fn cargo_owner(image: &Path) -> Result<bool> {
         roots.insert(root.to_owned());
     }
     let mut matches = false;
+    let mut established_root = tool_root.is_some();
     for root in roots {
+        established_root |= root.is_dir();
         let modern = record(&root.join(".crates2.json"))?
             .map(|bytes| serde_json::from_slice::<CargoInventory>(&bytes))
             .transpose()?;
@@ -164,6 +168,9 @@ fn cargo_owner(image: &Path) -> Result<bool> {
                 );
             }
         }
+    }
+    if cargo.is_some() && !established_root {
+        return Err("The detected Cargo executable has no established installation root.".into());
     }
     Ok(matches)
 }

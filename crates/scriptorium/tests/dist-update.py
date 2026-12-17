@@ -395,6 +395,30 @@ def install(target, paths, basename, assets, version, root):
     return binary, env
 
 
+def custom_cargo_case(binary, env, root, windows, original, api, assets, receipts):
+    # A detected Cargo outside bin supplies no installation root. Use the
+    # signed installer image so a missing release key cannot mask the result.
+    custom = root / "custom"
+    custom.mkdir()
+    cargo_tool = custom / ("cargo.exe" if windows else "cargo")
+    cargo_tool.write_bytes(b"synthetic Cargo path")
+    cargo_tool.chmod(0o700)
+    isolated = {name: value for name, value in env.items()
+                if name.upper() not in ("PATH", "CARGO_HOME", "CARGO_INSTALL_ROOT",
+                                        "HOMEBREW_PREFIX", "HOMEBREW_CELLAR")}
+    assert not (root / ".cargo").exists()
+    request_counts = (len(api.requests), len(assets.requests))
+    result = invoke([binary, "self", "update"], cwd=root,
+                    env=dict(isolated, PATH=str(custom)), expected=2, lines=receipts)
+    assert "Package ownership is unknown" in result.stderr, result.stderr
+    assert "Replace it manually" in result.stderr, result.stderr
+    assert (len(api.requests), len(assets.requests)) == request_counts
+    assert pair(binary) == original
+
+    # With the same valid receipt and no managers, the signed update succeeds.
+    return dict(isolated, PATH="")
+
+
 def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     receipts = Transcript(evidence / "commands.jsonl")
     windows = target.endswith("-msvc")
@@ -612,6 +636,7 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     (evidence / "initial-receipt.json").write_bytes(original[1])
     (evidence / "discovery.json").write_text(json.dumps(discovery), encoding="utf-8")
 
+    env = custom_cargo_case(binary, env, root, windows, original, api, assets, receipts)
     call("self", "update", expected=3 if windows else 0)
     if windows:
         deadline = time.monotonic() + 30
