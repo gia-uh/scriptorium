@@ -76,17 +76,61 @@ pub(super) struct Snapshot {
     theme_roots: BTreeSet<PathBuf>,
 }
 
+/// Preserve parent components until the handle-relative grant validates
+/// every preceding component. Windows PathBuf::join normalizes verbatim paths.
+pub(super) fn original_join(base: &Path, path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    #[cfg(windows)]
+    {
+        use std::{
+            ffi::OsString,
+            os::windows::ffi::{OsStrExt, OsStringExt},
+        };
+        let name = OsString::from_wide(
+            &path
+                .as_os_str()
+                .encode_wide()
+                .map(|code| {
+                    if code == u16::from(b'/') {
+                        u16::from(b'\\')
+                    } else {
+                        code
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+        let path = Path::new(&name);
+        if matches!(path.components().next(), Some(Component::Prefix(_))) {
+            return verbatim(path);
+        }
+        let mut joined = if path.has_root() {
+            base.components()
+                .take(1)
+                .collect::<PathBuf>()
+                .into_os_string()
+        } else {
+            let mut joined = base.as_os_str().to_owned();
+            joined.push(r"\");
+            joined
+        };
+        joined.push(path);
+        PathBuf::from(joined)
+    }
+    #[cfg(not(windows))]
+    base.join(path)
+}
+
 fn reference_path(base: &Path, reference: &str) -> Result<Option<PathBuf>> {
     if reference.is_empty()
         || reference.starts_with('#')
         || reference.starts_with("//")
-        || Url::parse(reference).is_ok()
+        || (Url::parse(reference).is_ok() && !native_absolute(reference))
     {
         return Ok(None);
     }
     let raw = reference.split(['?', '#']).next().unwrap();
     let decoded = percent_decode_str(raw).decode_utf8()?;
-    Ok(Some(base.join(decoded.as_ref())))
+    Ok(Some(original_join(base, decoded.as_ref())))
 }
 
 fn normalized(path: &Path) -> PathBuf {
@@ -103,12 +147,54 @@ fn normalized(path: &Path) -> PathBuf {
     result
 }
 
+#[cfg(windows)]
+fn native_absolute(reference: &str) -> bool {
+    Path::new(reference).is_absolute() && !reference.starts_with(['/', '\\'])
+}
+
+#[cfg(not(windows))]
+fn native_absolute(_: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn verbatim(path: &Path) -> PathBuf {
+    use std::path::Prefix;
+    if matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::Disk(_)))
+    {
+        let mut name = std::ffi::OsString::from(r"\\?\");
+        name.push(path);
+        PathBuf::from(name)
+    } else {
+        path.to_owned()
+    }
+}
+
 fn mirrored(volume: &Path, path: &Path) -> io::Result<PathBuf> {
-    Ok(volume.join(
-        normalized(path)
-            .strip_prefix("/")
-            .map_err(io::Error::other)?,
-    ))
+    let path = normalized(path);
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let mut parts = path.components();
+        let drive = match parts.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive.to_ascii_uppercase(),
+                _ => return Err(io::Error::other("expected a local drive path")),
+            },
+            _ => return Err(io::Error::other("expected a local drive path")),
+        };
+        if !matches!(parts.next(), Some(Component::RootDir)) {
+            return Err(io::Error::other("expected an absolute filesystem path"));
+        }
+        Ok(volume
+            .join(char::from(drive).to_string())
+            .join(parts.as_path()))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(volume.join(path.strip_prefix("/").map_err(io::Error::other)?))
+    }
 }
 
 fn path_under_root(root: &Path, path: &Path) -> bool {
@@ -161,7 +247,7 @@ fn collect_file(watch: &Watch, project: &Path, original: &Path, volume: &Path) -
 }
 
 fn file_grant<'a>(project: &'a Path, original: &'a Path) -> Result<Grant<'a>> {
-    if path_under_root(project, original) {
+    if path_under_root(project, original) && original.starts_with(project) {
         Ok(Grant::Root {
             root: project,
             relative: original.strip_prefix(project)?,
@@ -190,7 +276,7 @@ fn manifest(project_file: &Path, volume: &Path) -> Result<Option<Value>> {
 fn code_root(config: Option<&Value>, project: &Path) -> Option<PathBuf> {
     config
         .and_then(|config| config["code"]["root"].as_str())
-        .map(|code| normalized(&project.join(code)))
+        .map(|code| normalized(&original_join(project, code)))
 }
 
 fn path_string(path: &Path) -> Result<&str> {
@@ -277,7 +363,7 @@ impl Snapshot {
             if let Some(files) = config.get_mut("files").and_then(Value::as_sequence_mut) {
                 for file in files {
                     let declared = file.as_str().ok_or("file must be a path")?;
-                    let original = project.join(declared);
+                    let original = original_join(project, declared);
                     let working = mirrored(&working_base, &original)?;
                     if !working.is_file() {
                         let dest = mirrored(&sealed, &original)?;
@@ -348,7 +434,7 @@ impl Snapshot {
         };
         let mut staged_sheets = Vec::new();
         for path in stylesheet_paths {
-            let path = base.join(path.as_str().ok_or("css must contain paths")?);
+            let path = original_join(&base, path.as_str().ok_or("css must contain paths")?);
             let staged = self.stage_stylesheet(&path, watch)?;
             let token = staged
                 .strip_prefix(&self.input.asset_base)
@@ -361,7 +447,7 @@ impl Snapshot {
                 .insert("css".into(), Value::Sequence(staged_sheets));
         }
         if let Some(glossary) = self.input.metadata.get("glossary").and_then(Value::as_str) {
-            let original = base.join(glossary);
+            let original = original_join(&base, glossary);
             let staged = self.stage_file(&original, watch)?;
             self.input.metadata.insert(
                 "glossary".into(),
@@ -376,7 +462,8 @@ impl Snapshot {
                 .and_then(Value::as_mapping_mut)
         {
             if let Some(cwd) = execute.get_mut("cwd") {
-                let original = base.join(cwd.as_str().ok_or("execute.cwd must be a path")?);
+                let original =
+                    original_join(&base, cwd.as_str().ok_or("execute.cwd must be a path")?);
                 let path = mirrored(&self.working, &original)?;
                 if execution == Some(Execution::Frozen) && path_under_root(&base, &original) {
                     fs::create_dir_all(&path)?;
@@ -392,7 +479,8 @@ impl Snapshot {
                     .and_then(Value::as_sequence_mut)
             {
                 for path in paths {
-                    let original = base.join(path.as_str().ok_or("expected an import path")?);
+                    let original =
+                        original_join(&base, path.as_str().ok_or("expected an import path")?);
                     let staged = mirrored(&self.working, &original)?;
                     if !staged.is_dir() {
                         return Err(
@@ -448,7 +536,19 @@ impl Snapshot {
     fn original_path(&self, staged: &Path) -> PathBuf {
         staged.strip_prefix(&self.working).map_or_else(
             |_| staged.to_owned(),
-            |relative| Path::new("/").join(relative),
+            |relative| {
+                #[cfg(windows)]
+                {
+                    if let Some(drive) = relative.components().next() {
+                        return PathBuf::from(format!(
+                            r"\\?\{}:\",
+                            drive.as_os_str().to_string_lossy()
+                        ))
+                        .join(relative.components().skip(1).collect::<PathBuf>());
+                    }
+                }
+                Path::new("/").join(relative)
+            },
         )
     }
 
@@ -624,6 +724,30 @@ impl Snapshot {
         &self.project
     }
 
+    pub fn resource(&self, base: &Path, reference: &str) -> Option<(PathBuf, Option<String>)> {
+        if native_absolute(reference) {
+            let path = reference_path(&self.project, reference).ok()??;
+            let fragment = reference
+                .split_once('#')
+                .map(|(_, fragment)| fragment.to_owned());
+            return Some((mirrored(&self.working, &path).ok()?, fragment));
+        }
+        let location = Url::from_directory_path(base).ok()?.join(reference).ok()?;
+        let path = if reference.starts_with('/') && !reference.starts_with("//") {
+            mirrored(
+                &self.working,
+                &reference_path(&self.project, reference).ok()??,
+            )
+            .ok()?
+        } else {
+            let path = location.to_file_path().ok()?;
+            #[cfg(windows)]
+            let path = verbatim(&path);
+            path
+        };
+        Some((path, location.fragment().map(str::to_owned)))
+    }
+
     pub fn asset_allowed(&self, staged: &Path) -> bool {
         staged.starts_with(&self.input.asset_base)
             || self.asset_grants.contains(staged)
@@ -711,38 +835,42 @@ mod tests {
 
     #[test]
     fn captured_source_stays_separate_from_changes_to_its_original() {
-        let original = tempfile::tempdir().unwrap();
-        let runtime = tempfile::tempdir().unwrap();
-        let source = original.path().join("book.yaml");
-        let chapter = original.path().join("chapter.md");
+        let original_dir = tempfile::tempdir().unwrap();
+        let original = original_dir.path().canonicalize().unwrap();
+        let runtime_dir = tempfile::tempdir().unwrap();
+        let runtime = runtime_dir.path().canonicalize().unwrap();
+        let source = original.join("book.yaml");
+        let chapter = original.join("chapter.md");
         fs::write(&source, "files: [chapter.md]\n").unwrap();
         fs::write(&chapter, "# Original\n").unwrap();
         let watch = Watch::new().unwrap();
-        let snapshot = Snapshot::capture(&source, runtime.path(), None, &watch).unwrap();
-        assert!(snapshot.verify(original.path()).unwrap());
+        let snapshot = Snapshot::capture(&source, &runtime, None, &watch).unwrap();
+        assert!(snapshot.verify(&original).unwrap());
         fs::write(&chapter, "# Modified\n").unwrap();
         assert!(snapshot.input.markdown.contains("# Original"));
-        assert!(!snapshot.verify(original.path()).unwrap());
+        assert!(!snapshot.verify(&original).unwrap());
     }
 
     #[test]
     fn sequential_validation_cannot_observe_a_silent_edit_after_its_last_read() {
-        let original = tempfile::tempdir().unwrap();
-        let runtime = tempfile::tempdir().unwrap();
-        let source = original.path().join("book.yaml");
-        let a = original.path().join("a.md");
-        let b = original.path().join("b.md");
+        let original_dir = tempfile::tempdir().unwrap();
+        let original = original_dir.path().canonicalize().unwrap();
+        let runtime_dir = tempfile::tempdir().unwrap();
+        let runtime = runtime_dir.path().canonicalize().unwrap();
+        let source = original.join("book.yaml");
+        let a = original.join("a.md");
+        let b = original.join("b.md");
         fs::write(&source, "files: [a.md, b.md]\n").unwrap();
         fs::write(&a, "# First\n\nOld alpha.\n").unwrap();
         fs::write(&b, "# Second\n\nOld beta.\n").unwrap();
         let watch = Watch::new().unwrap();
-        let snapshot = Snapshot::capture(&source, runtime.path(), None, &watch).unwrap();
+        let snapshot = Snapshot::capture(&source, &runtime, None, &watch).unwrap();
         assert!(watch.drain().unwrap().is_empty());
 
         let mut observed = Vec::new();
         assert!(
             snapshot
-                .verify_observing_reads(original.path(), |path| {
+                .verify_observing_reads(&original, |path| {
                     observed.push(path.to_owned());
                     if path == a {
                         fs::write(&a, "# First\n\nNew alpha.\n").unwrap();
@@ -754,22 +882,26 @@ mod tests {
         assert!(snapshot.input.markdown.contains("Old alpha."));
         // Delivery before the commit would invalidate this comparison even
         // though the file reads themselves were unchanged.
+        #[cfg(target_os = "linux")]
         assert!(!watch.drain().unwrap().is_empty());
-        assert!(!snapshot.verify(original.path()).unwrap());
+        #[cfg(any(target_os = "macos", windows))]
+        super::super::native_tests::observed(&watch, |_| true);
+        assert!(!snapshot.verify(&original).unwrap());
     }
 
     #[test]
     fn denied_remote_assets_report_the_original_source_line() {
-        let project = tempfile::tempdir().unwrap();
-        let runtime = tempfile::tempdir().unwrap();
-        let source = project.path().join("note.md");
+        let project_dir = tempfile::tempdir().unwrap();
+        let project = project_dir.path().canonicalize().unwrap();
+        let runtime_dir = tempfile::tempdir().unwrap();
+        let runtime = runtime_dir.path().canonicalize().unwrap();
+        let source = project.join("note.md");
         fs::write(
             &source,
             "# Example\n\n![Remote](http://127.0.0.1:9/hidden.png)\n",
         )
         .unwrap();
-        let snapshot =
-            Snapshot::capture(&source, runtime.path(), None, &Watch::new().unwrap()).unwrap();
+        let snapshot = Snapshot::capture(&source, &runtime, None, &Watch::new().unwrap()).unwrap();
         assert_eq!(
             snapshot.notices,
             [format!(
@@ -779,6 +911,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn distinguishes_retryable_input_reads_from_stable_asset_denials() {
         for code in [libc::EIO, libc::EACCES, libc::ENOSPC] {

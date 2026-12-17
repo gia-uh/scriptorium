@@ -7,7 +7,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use url::Url;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -95,16 +94,10 @@ impl<'a> Stage<'a> {
         if reference.is_empty() || reference.starts_with('#') || reference.starts_with("data:") {
             return Ok(None);
         }
-        let base = Url::from_directory_path(base).map_err(|_| "invalid staged resource base")?;
-        let url = base.join(reference)?;
-        let path = url
-            .to_file_path()
-            .map_err(|_| format!("denied print resource {reference:?}"))?;
-        let path = if reference.starts_with('/') && !reference.starts_with("//") {
-            self.snapshot.working().join(path.strip_prefix("/")?)
-        } else {
-            path
-        };
+        let (path, _) = self
+            .snapshot
+            .resource(base, reference)
+            .ok_or_else(|| format!("denied print resource {reference:?}"))?;
         if reference.starts_with("file:") && !self.snapshot.asset_explicit(&path) {
             return Err(format!("unlisted print file URL {reference:?}").into());
         }

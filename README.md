@@ -173,7 +173,7 @@ scriptorium render scriptorium.yaml --only pocket   # one (repeatable)
 
 ### Previewing edits
 
-On Linux, use the native command to preview a project while you edit.
+On Linux x86-64, macOS arm64, and Windows x86-64, use the native command to preview a project while you edit.
 
 ```bash
 scriptorium dev

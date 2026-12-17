@@ -505,20 +505,14 @@ struct Resources<'a> {
 
 impl Resources<'_> {
     fn path(&self, base: &Path, reference: &str) -> Option<(PathBuf, Option<String>)> {
-        let location = Url::from_directory_path(base).ok()?.join(reference).ok()?;
-        let path = location.to_file_path().ok()?;
-        let path = if reference.starts_with('/') && !reference.starts_with("//") {
-            self.root.join(path.strip_prefix("/").ok()?)
-        } else {
-            path
-        };
+        let (path, fragment) = self.snapshot.resource(base, reference)?;
         path.strip_prefix(self.root).ok()?;
         if !self.snapshot.asset_allowed(&path)
             || reference.starts_with("file:") && !self.snapshot.asset_explicit(&path)
         {
             return None;
         }
-        Some((path, location.fragment().map(str::to_owned)))
+        Some((path, fragment))
     }
 
     fn bytes(&self, path: &Path) -> Option<Vec<u8>> {

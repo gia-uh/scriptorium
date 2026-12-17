@@ -1,5 +1,5 @@
 mod checkpoint;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod dev;
 mod edition;
 
@@ -43,10 +43,10 @@ fn run() -> Result<u8> {
         return Ok(0);
     }
     if verb == "dev" {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         return dev::run(args);
-        #[cfg(not(target_os = "linux"))]
-        return Err("dev requires Linux filesystem observation support".into());
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        return Err("dev is unavailable on this target".into());
     }
     let tangle = verb == "tangle";
     if !tangle && !matches!(verb.as_str(), "build" | "render") {

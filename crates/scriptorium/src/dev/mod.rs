@@ -1,21 +1,25 @@
 mod access;
-#[cfg(target_os = "linux")]
 mod compiled;
 #[cfg(target_os = "linux")]
 mod files;
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "linux"))]
+#[path = "portable_files.rs"]
+mod files;
 mod frame;
-#[cfg(target_os = "linux")]
 mod http;
 mod identity;
-#[cfg(target_os = "linux")]
 mod launch;
+mod observation;
 mod schedule;
-#[cfg(target_os = "linux")]
 mod server;
-#[cfg(target_os = "linux")]
 mod snapshot;
 #[cfg(target_os = "linux")]
+mod watch;
+#[cfg(target_os = "macos")]
+#[path = "macos_watch.rs"]
+mod watch;
+#[cfg(windows)]
+#[path = "windows_watch.rs"]
 mod watch;
 
 use scriptorium_core::{Execution, Result};
@@ -71,5 +75,102 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<u8> {
     server::run(source, port, execution)?;
     Ok(0)
 }
-#[cfg(target_os = "linux")]
 mod print_assets;
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod native_tests {
+    use super::{
+        files::Grant,
+        watch::{Observation, Watch},
+    };
+    use std::{
+        ffi::OsStr,
+        fs,
+        path::Path,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    pub(super) fn observed(watch: &Watch, predicate: impl Fn(&Observation) -> bool) {
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until {
+            if watch.drain().unwrap().iter().any(&predicate) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("native watcher did not deliver the expected change");
+    }
+
+    #[test]
+    fn native_watcher_observes_writes_and_directory_replacement() {
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path().canonicalize().unwrap();
+        let project = base.join("project");
+        fs::create_dir(&project).unwrap();
+        let source = project.join("chapter.md");
+        fs::write(&source, "first").unwrap();
+        let watch = Watch::new().unwrap();
+        watch.add(&base, Some(OsStr::new("project"))).unwrap();
+        watch.add(&project, Some(OsStr::new("chapter.md"))).unwrap();
+        fs::write(&source, "second").unwrap();
+        observed(&watch, |event| *event == Observation::Change);
+        fs::rename(&project, base.join("removed")).unwrap();
+        #[cfg(windows)]
+        {
+            // Windows can report access denied on the moved directory's
+            // outstanding request before the parent notification is read.
+            let until = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < until {
+                match watch.drain() {
+                    Err(_) => return,
+                    Ok(events)
+                        if events
+                            .iter()
+                            .any(|e| matches!(e, Observation::CoverageLost(_))) =>
+                    {
+                        return;
+                    }
+                    _ => thread::sleep(Duration::from_millis(20)),
+                }
+            }
+            panic!("native watcher missed directory replacement");
+        }
+        #[cfg(target_os = "macos")]
+        observed(&watch, |event| {
+            matches!(event, Observation::CoverageLost(_))
+        });
+    }
+
+    #[test]
+    fn internal_link_and_exact_external_grant_are_distinct() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as link;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path().canonicalize().unwrap();
+        let project = base.join("project");
+        fs::create_dir(&project).unwrap();
+        let external = base.join("explicit.txt");
+        fs::write(&external, "external").unwrap();
+        fs::write(project.join("chapter.txt"), "internal").unwrap();
+        link("chapter.txt", project.join("link.txt")).unwrap();
+        let inside = Grant::Root {
+            root: &project,
+            relative: Path::new("link.txt"),
+        };
+        assert_eq!(inside.bytes().unwrap(), b"internal");
+        assert_eq!(
+            Grant::Exact(&super::snapshot::original_join(&project, "../explicit.txt"))
+                .bytes()
+                .unwrap(),
+            b"external"
+        );
+        assert!(Grant::Exact(&project.join("link.txt")).bytes().is_err());
+        fs::remove_file(project.join("link.txt")).unwrap();
+        link("../explicit.txt", project.join("link.txt")).unwrap();
+        assert!(inside.bytes().is_err());
+    }
+}

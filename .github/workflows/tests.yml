@@ -63,3 +63,45 @@ jobs:
             --oracle "$RUNNER_TEMP/oracle" \
             --candidate target/debug/examples/compile \
             --output "$RUNNER_TEMP/compiler-comparison"
+  native-dev:
+    name: native-dev (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            architecture: X64
+            binary: target/debug/scriptorium
+          - runner: macos-15
+            architecture: ARM64
+            binary: target/debug/scriptorium
+          - runner: windows-2022
+            architecture: X64
+            binary: target/debug/scriptorium.exe
+    env:
+      CARGO_BUILD_JOBS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Record platform and toolchains
+        shell: bash
+        env:
+          EXPECTED_ARCHITECTURE: ${{ matrix.architecture }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$RUNNER_ARCH" = "$EXPECTED_ARCHITECTURE"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD
+          rustc -Vv
+          cargo -V
+          python -VV
+      - run: cargo build --locked -p scriptorium
+      - run: cargo test --locked -p scriptorium
+      - run: python -m pip install pypdf==6.15.0
+      - run: python crates/scriptorium/tests/native-dev.py ${{ matrix.binary }}

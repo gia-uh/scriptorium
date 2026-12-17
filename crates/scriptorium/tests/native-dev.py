@@ -1,0 +1,247 @@
+"""Run the built CLI outside the checkout with synthetic preview inputs."""
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+from pypdf import PdfReader
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def wait_for(check, message, seconds=30):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(0.04)
+    raise RuntimeError(message)
+
+
+class Session:
+    def __init__(self, binary, project, runtime):
+        env = os.environ.copy()
+        env.update(TMP=str(runtime), TEMP=str(runtime), TMPDIR=str(runtime))
+        self.process = subprocess.Popen(
+            [str(binary), "dev", "--no-execute"],
+            cwd=project, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        )
+        self.file = None
+        self.token = ""
+        self.runtime = runtime
+
+    def __enter__(self):
+        # Use a timer with communicate on failure so a stalled launch cannot
+        # leave a child alive or print its captured streams in a traceback.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                line = pool.submit(self.process.stdout.readline).result(timeout=15)
+                receipt = line.decode().strip()
+                require(receipt and "://" not in receipt, "invalid launch receipt")
+                self.file = Path(receipt)
+                require(self.file.is_absolute(), "launch receipt was relative")
+                require(self.file.resolve().is_relative_to(self.runtime.resolve()),
+                        "launch file was outside the isolated runtime")
+                private = urlsplit(self.file.read_text(encoding="ascii"))
+                self.token = private.fragment
+                require(private.scheme == "http" and private.hostname == "127.0.0.1"
+                        and private.port and private.path == "/" and not private.query
+                        and len(self.token) == 64, "invalid private launch link")
+                self.host = private.netloc
+                if os.name == "posix":
+                    require(stat.S_IMODE(self.file.stat().st_mode) == 0o600,
+                            "launch file was not owner-only")
+                    require(stat.S_IMODE(self.file.parent.stat().st_mode) == 0o700,
+                            "session directory was not owner-only")
+                else:
+                    acl = subprocess.run(
+                        ["powershell", "-NoProfile", "-Command",
+                         "$a=Get-Acl -LiteralPath $env:PREVIEW_ACL_PATH; "
+                         "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; "
+                         "$rules=@($a.GetAccessRules($true,$true,"
+                         "[Security.Principal.SecurityIdentifier])); "
+                         "if ($rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid "
+                         "-or $rules[0].AccessControlType -ne 'Allow') {exit 1}"],
+                        env={**os.environ, "PREVIEW_ACL_PATH": str(self.file)},
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                    )
+                    require(acl.returncode == 0, "launch file had an unexpected Windows DACL")
+                return self
+            except BaseException:
+                self.process.kill()
+                self.process.communicate()
+                raise RuntimeError("private native startup or permission check failed") from None
+
+    def __exit__(self, *_):
+        try:
+            if self.process.poll() is None:
+                self.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+            stdout, stderr = self.process.communicate(timeout=20)
+        except BaseException:
+            self.process.kill()
+            self.process.communicate()
+            raise RuntimeError("native shutdown did not finish") from None
+        require(self.process.returncode == 0, "native shutdown failed")
+        require(not stdout and b"http://127.0.0.1:" not in stderr
+                and self.token.encode() not in stderr, "launch link leaked to captured streams")
+        require(not self.file.parent.exists(), "session directory survived shutdown")
+
+    def request(self, route, body=None, *, auth=True, headers=None):
+        request_headers = {"Sec-Fetch-Site": "same-origin"}
+        if auth:
+            request_headers["Authorization"] = "Bearer " + self.token
+        if body is not None:
+            request_headers.update(Origin="http://" + self.host)
+            request_headers["Content-Type"] = "application/json"
+        request_headers.update(headers or {})
+        connection = http.client.HTTPConnection(self.host, timeout=30)
+        try:
+            connection.request("POST" if body is not None else "GET", route,
+                               None if body is None else json.dumps(body), request_headers)
+            with connection.getresponse() as response:
+                data = response.read()
+                require(self.token.encode() not in data, "launch capability leaked in response")
+                return response.status, data
+        except (OSError, http.client.HTTPException):
+            raise RuntimeError("native preview HTTP exchange failed") from None
+        finally:
+            connection.close()
+
+    def state(self):
+        status, body = self.request("/state")
+        require(status == 200, "authorized state request failed")
+        return json.loads(body)
+
+    def ready(self, after=0):
+        return wait_for(
+            lambda: (state := self.state())["exportable"] and state["revision"] > after and state,
+            "preview never offered the new revision",
+        )
+
+    def preview(self, state, expected):
+        revision = state["revision"]
+        unit = state["display"]["units"][0]["id"]
+        status, body = self.request(f"/unit/{revision}/{unit}")
+        require(status == 200 and expected.encode() in body, "preview content was stale")
+        return json.loads(body)
+
+    def export(self, state):
+        return self.request("/export", {"revision": state["revision"], "edition": "pdf"})
+
+
+def text(pdf):
+    document = PdfReader(io.BytesIO(pdf))
+    return "\n".join(page.extract_text() for page in document.pages)
+
+
+def main(binary):
+    if os.name == "nt":
+        # A runner service can start Python without a console. Attach a
+        # console before launching the isolated process group for Ctrl+Break.
+        from ctypes import windll
+        if not windll.kernel32.GetConsoleCP():
+            require(windll.kernel32.AllocConsole(), "could not allocate a test console")
+    print(f"{platform.platform()} / {platform.machine()} / Python {platform.python_version()}")
+    print("Executable SHA256", hashlib.sha256(binary.read_bytes()).hexdigest())
+    with tempfile.TemporaryDirectory(prefix="native-dev-") as directory:
+        root = Path(directory)
+        project = root / "input"
+        runtime = root / "runtime"
+        project.mkdir()
+        runtime.mkdir()
+        manifest = project / "scriptorium.yaml"
+        manifest.write_text("files: [chapter.md]\n", encoding="utf-8")
+        chapter = project / "chapter.md"
+        chapter.write_text("# Native preview\n\nFirst preview marker.\n", encoding="utf-8")
+        with Session(binary, project, runtime) as session:
+            status, bootstrap = session.request("/", auth=False, headers={"Sec-Fetch-Site": "none"})
+            require(status == 200 and b"First preview marker" not in bootstrap, "invalid bootstrap")
+            for headers in ({}, {"Origin": "null"}, {"Host": "example.invalid"},
+                            {"Origin": "http://example.invalid"}, {"X-Forwarded-Host": session.host}):
+                status, body = session.request("/state", auth=bool(headers), headers=headers)
+                require(status == 403 and body == b"Forbidden", "access control failed")
+            first = session.ready()
+            session.preview(first, "First preview marker.")
+            status, pdf = session.export(first)
+            require(status == 200 and "First preview marker." in text(pdf), "initial PDF was wrong")
+            replacement = project / "replacement.md"
+            replacement.write_text("# Native preview\n\nSecond preview marker.\n", encoding="utf-8")
+            replacement.replace(chapter)
+            status, body = session.export(first)
+            require(status == 409 and not body.startswith(b"%PDF"), "old export was committed")
+            edited = session.ready(first["revision"])
+            session.preview(edited, "Second preview marker.")
+            status, pdf = session.export(edited)
+            require(status == 200 and "Second preview marker." in text(pdf)
+                    and "First preview marker." not in text(pdf), "updated PDF was wrong")
+            clean = root / "clean.pdf"
+            completed = subprocess.run(
+                [str(binary), "build", "scriptorium.yaml", "--no-execute", "-o", str(clean)],
+                cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            )
+            require(completed.returncode == 0 and clean.exists(), "clean native render failed")
+            require(text(pdf) == text(clean.read_bytes()), "clean and edited PDFs had different text")
+            chapter.unlink()
+            broken = wait_for(lambda: (state := session.state())["phase"] == "Build failed" and state,
+                              "missing chapter did not invalidate the current revision")
+            require(not broken["exportable"], "failed build still allowed export")
+            chapter.write_text("# Native preview\n\nRecovered preview marker.\n", encoding="utf-8")
+            restored = session.ready(broken["revision"])
+            session.preview(restored, "Recovered preview marker.")
+            status, pdf = session.export(restored)
+            require(status == 200 and "Recovered preview marker." in text(pdf), "PDF recovery failed")
+            svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12">'
+                   '<rect width="12" height="12" fill="red"/></svg>')
+            external = root / "approved.svg"
+            external.write_text(svg, encoding="utf-8")
+            (root / "unlisted.svg").write_text(svg, encoding="utf-8")
+            (project / "internal.svg").write_text(svg.replace("red", "blue"), encoding="utf-8")
+            link = project / "alias.svg"
+            link.symlink_to("internal.svg")
+            chapter.write_text("# Native preview\n\n"
+                               "![Approved](../approved.svg) ![Internal](alias.svg)\n",
+                               encoding="utf-8")
+            with_assets = session.ready(restored["revision"])
+            preview = session.preview(with_assets, "Approved")
+            payloads = [session.request(f"/assets/{with_assets['revision']}/{i}")
+                        for i in preview["assets"]]
+            require(all(status == 200 for status, _ in payloads)
+                    and any(b'fill="red"' in body for _, body in payloads)
+                    and any(b'fill="blue"' in body for _, body in payloads),
+                    "approved asset bytes were wrong")
+            denied_status, denied_body = session.request(
+                f"/assets/{with_assets['revision']}/unlisted.svg"
+            )
+            require(denied_status == 404 and b"<svg" not in denied_body, "asset IDs granted a sibling")
+            link.unlink()
+            link.symlink_to("../approved.svg")
+            require(session.export(with_assets)[0] == 409, "retarget left the old export usable")
+            denied = wait_for(lambda: (state := session.state())["phase"] == "Build failed" and state,
+                              "link escape was not denied")
+            require(not denied["exportable"], "a failed grant remained exportable")
+            link.unlink()
+            link.symlink_to("internal.svg")
+            recovered = session.ready(denied["revision"])
+            session.preview(recovered, "Internal")
+            require(not (project / "book.pdf").exists(), "dev wrote a configured destination")
+    print("Native dev launch, access denial, edit, stale export, clean comparison, recovery and shutdown passed")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve(strict=True))
