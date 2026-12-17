@@ -1107,16 +1107,24 @@ def crash_cases(target, scratch, paths, basename, key, api, assets, evidence):
         )
         interrupted_command = ["render", effects]
         local_only = (len(api.requests), len(assets.requests))
-        if windows and phase.endswith("cleanup"):
-            # Windows leaves cleanup to the next launch, after the helper
-            # persists its outcome and releases the two executable files.
-            command = ["--version"] if phase == "rollback-cleanup" else ["self", "update"]
-            invoke([binary, *command], cwd=root, env=env, expected=3)
+        if windows and phase == "committed-cleanup":
+            # The next launch cleans after the activation helper has saved
+            # the committed outcome and released its executable.
+            invoke([binary, "self", "update"], cwd=root, env=env, expected=3)
             handoff = binary.with_name(".scriptorium-update-handoff.json")
             wait_for_windows_helper_exit(json.loads(handoff.read_bytes())["helper_pid"])
-            assert binary.with_name(".scriptorium-update-result.json").is_file()
-            if phase == "committed-cleanup":
-                local_only = (len(api.requests), len(assets.requests))
+            assert binary.with_name(".scriptorium-update-result.json").is_file(), checkpoint
+            local_only = (len(api.requests), len(assets.requests))
+            event = kill_at(binary, interrupted_command, root, env, checkpoint)
+        elif windows and phase == "rollback-cleanup":
+            # Stop the recovery helper with the restored pair and journal
+            # still present. The next launch persists the rollback outcome
+            # and enters cleanup without a live helper.
+            setup = kill_at(binary, ["--version"], root, env, "after-rollback-receipt")
+            records.append(dict(setup, phase=phase, prepares=checkpoint))
+            assert setup["helperWasTerminated"] and setup["initiatingStatus"] == 3, checkpoint
+            assert pair(binary) == original, checkpoint
+            assert not binary.with_name(".scriptorium-update-result.json").exists(), checkpoint
             event = kill_at(binary, interrupted_command, root, env, checkpoint)
         elif phase in ("rollback", "rollback-cleanup"):
             event = kill_at(binary, interrupted_command, root, env, checkpoint)
