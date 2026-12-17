@@ -394,7 +394,8 @@ impl Snapshot {
                 .map(|origin| {
                     format!(
                         "{}:{}: ",
-                        self.input.sources[origin.occurrence].path.display(),
+                        self.original_path(&self.input.sources[origin.occurrence].path)
+                            .display(),
                         origin.first_line
                     )
                 })
@@ -403,6 +404,9 @@ impl Snapshot {
                 return Err(format!("{location}unlisted file URL {:?}", asset.url).into());
             }
             let Some(original) = reference_path(&base, &asset.url)? else {
+                self.notices.push(format!(
+                    "{location}remote or unsupported asset in the Web preview"
+                ));
                 continue;
             };
             if !path_under_root(&base, &original) && !self.direct_reference(&asset)? {
@@ -418,6 +422,13 @@ impl Snapshot {
             self.asset_grants.insert(staged);
         }
         Ok(())
+    }
+
+    fn original_path(&self, staged: &Path) -> PathBuf {
+        staged.strip_prefix(&self.working).map_or_else(
+            |_| staged.to_owned(),
+            |relative| Path::new("/").join(relative),
+        )
     }
 
     fn direct_reference(&self, asset: &scriptorium_core::Asset) -> Result<bool> {
@@ -722,5 +733,26 @@ mod tests {
         // though the file reads themselves were unchanged.
         assert!(!watch.drain().unwrap().is_empty());
         assert!(!snapshot.verify(original.path()).unwrap());
+    }
+
+    #[test]
+    fn denied_remote_assets_report_the_original_source_line() {
+        let project = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let source = project.path().join("note.md");
+        fs::write(
+            &source,
+            "# Example\n\n![Remote](http://127.0.0.1:9/hidden.png)\n",
+        )
+        .unwrap();
+        let snapshot =
+            Snapshot::capture(&source, runtime.path(), None, &Watch::new().unwrap()).unwrap();
+        assert_eq!(
+            snapshot.notices,
+            [format!(
+                "{}:3: remote or unsupported asset in the Web preview",
+                source.display()
+            )],
+        );
     }
 }

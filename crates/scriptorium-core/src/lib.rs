@@ -491,6 +491,15 @@ fn index(
     let mut asset = |url: &str, origin: Option<Origin>| -> Result<()> {
         let discover_absolute = !validate_assets && url.starts_with('/') && !url.starts_with("//");
         if theme::external(url) && !url.starts_with("file:") && !discover_absolute {
+            if !validate_assets && !url.starts_with('#') && !url.starts_with("data:") {
+                // Dev reports the denied reference with its authored location
+                // without resolving or fetching any bytes for it.
+                assets.push(Asset {
+                    url: url.into(),
+                    path: PathBuf::new(),
+                    origin,
+                });
+            }
             return Ok(());
         }
         let path = theme::file_url(&input.asset_base, url)?
