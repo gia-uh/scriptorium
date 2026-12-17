@@ -137,6 +137,22 @@ fn is_reparse(meta: &cap_primitives::fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
+#[cfg(windows)]
+fn validate_component(name: &std::ffi::OsStr) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    if name.encode_wide().any(|code| code == u16::from(b':')) {
+        return Err(io::Error::other(
+            "alternate streams are outside the file grant",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn validate_component(_: &std::ffi::OsStr) -> io::Result<()> {
+    Ok(())
+}
+
 fn directory(parent: &File, name: &Path) -> io::Result<File> {
     let metadata = stat(parent, name, FollowSymlinks::No)?;
     if !metadata.is_dir() || is_reparse(&metadata) {
@@ -160,6 +176,7 @@ pub(super) fn open_root(path: &Path) -> io::Result<File> {
         let Component::Normal(name) = component else {
             return Err(io::Error::other("expected a normalized directory"));
         };
+        validate_component(name)?;
         current = directory(&current, Path::new(name))?;
     }
     Ok(current)
@@ -207,6 +224,7 @@ fn resolve(
             directories.pop();
             continue;
         }
+        validate_component(&step)?;
         let parent = directories.last().unwrap();
         let name = Path::new(&step);
         let meta = stat(parent, name, FollowSymlinks::No)?;
@@ -224,7 +242,8 @@ fn resolve(
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
             let mut next = if target.is_absolute() {
-                let inside = target.strip_prefix(root).map_err(io::Error::other)?;
+                let absolute = super::snapshot::original_join(root, &target);
+                let inside = absolute.strip_prefix(root).map_err(io::Error::other)?;
                 current.clear();
                 directories.truncate(1);
                 components(inside)
@@ -448,7 +467,11 @@ impl Inventory {
                         for _ in relative.components() {
                             up.push("..");
                         }
-                        up.join(target.strip_prefix(root).map_err(io::Error::other)?)
+                        up.join(
+                            super::snapshot::original_join(root, &target)
+                                .strip_prefix(root)
+                                .map_err(io::Error::other)?,
+                        )
                     } else {
                         target.clone()
                     };

@@ -1,0 +1,2 @@
+# The browser CSP hashes the exact bytes embedded by the CLI.
+crates/scriptorium/src/dev/*.js text eol=lf

@@ -162,6 +162,22 @@ mod native_tests {
             relative: Path::new("link.txt"),
         };
         assert_eq!(inside.bytes().unwrap(), b"internal");
+        link(project.join("chapter.txt"), project.join("absolute.txt")).unwrap();
+        assert_eq!(
+            Grant::Root {
+                root: &project,
+                relative: Path::new("absolute.txt")
+            }
+            .bytes()
+            .unwrap(),
+            b"internal"
+        );
+        #[cfg(windows)]
+        assert!(
+            Grant::Exact(&project.join("chapter.txt:alternate"))
+                .bytes()
+                .is_err()
+        );
         assert_eq!(
             Grant::Exact(&super::snapshot::original_join(&project, "../explicit.txt"))
                 .bytes()

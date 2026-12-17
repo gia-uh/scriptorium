@@ -152,10 +152,14 @@ impl Launch {
         registry_lock.lock()?;
         discard_stale(&root)?;
 
-        let directory = tempfile::Builder::new()
-            .prefix("session-")
-            .rand_bytes(16)
-            .tempdir_in(&root)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("session-").rand_bytes(16);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.tempdir_in(&root)?;
         #[cfg(windows)]
         platform::set_session_owner(directory.path())?;
         let lock = platform::lock_file(&directory.path().join("session.lock"), true)?;

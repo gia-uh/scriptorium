@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{CStr, OsStr, OsString, c_char, c_void},
     io,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     ptr::null_mut,
     sync::Mutex,
@@ -26,6 +26,8 @@ unsafe extern "C" {
 
 struct Interest {
     identity: (u64, u128),
+    permissions: (u32, u32, u32),
+    after: FSEventStreamEventId,
     all_children: bool,
     children: BTreeSet<OsString>,
 }
@@ -121,13 +123,17 @@ impl Watch {
     }
 
     pub fn add(&self, directory: &Path, child: Option<&OsStr>) -> io::Result<()> {
+        let after = unsafe { FSEventsGetCurrentEventId() };
         let identity = root_identity(directory)?;
+        let permissions = permissions(directory)?;
         let mut state = self.0.state.lock().unwrap();
         let interest = state
             .interests
             .entry(directory.to_owned())
             .or_insert_with(|| Interest {
                 identity,
+                permissions,
+                after,
                 all_children: false,
                 children: BTreeSet::new(),
             });
@@ -158,7 +164,7 @@ extern "C" fn events(
     count: usize,
     paths: *mut c_void,
     flags: *const FSEventStreamEventFlags,
-    _: *const FSEventStreamEventId,
+    ids: *const FSEventStreamEventId,
 ) {
     if count == 0 {
         return;
@@ -167,10 +173,11 @@ extern "C" fn events(
     // The stream's queue keeps all of these pointers valid for this callback.
     let flags = unsafe { std::slice::from_raw_parts(flags, count) };
     let paths = unsafe { std::slice::from_raw_parts(paths.cast::<*const c_char>(), count) };
+    let ids = unsafe { std::slice::from_raw_parts(ids, count) };
     let state = unsafe { &*context.cast::<Mutex<State>>() };
     let Ok(mut state) = state.lock() else { return };
     let mut changed = false;
-    for (&flag, &raw_path) in flags.iter().zip(paths) {
+    for ((&flag, &raw_path), &id) in flags.iter().zip(paths).zip(ids) {
         let path = Path::new(OsStr::from_bytes(
             unsafe { CStr::from_ptr(raw_path) }.to_bytes(),
         ));
@@ -206,17 +213,32 @@ extern "C" fn events(
             | kFSEventStreamEventFlagItemModified
             | kFSEventStreamEventFlagItemChangeOwner
             | kFSEventStreamEventFlagItemXattrMod;
-        if flag & writes != 0
-            && (state.interests.contains_key(&path)
-                || path
-                    .parent()
-                    .and_then(|parent| state.interests.get(parent))
-                    .is_some_and(|interest| {
-                        interest.all_children
-                            || path
-                                .file_name()
-                                .is_some_and(|name| interest.children.contains(name))
+        if flag & writes == 0 {
+            continue;
+        }
+        if let Some(interest) = state.interests.get_mut(&path) {
+            if id > interest.after
+                && (flag & replaced != 0
+                    || permissions(&path).is_ok_and(|new| {
+                        if new == interest.permissions {
+                            return false;
+                        }
+                        interest.permissions = new;
+                        true
                     }))
+            {
+                changed = true;
+            }
+        } else if path
+            .parent()
+            .and_then(|parent| state.interests.get(parent))
+            .is_some_and(|interest| {
+                id > interest.after
+                    && (interest.all_children
+                        || path
+                            .file_name()
+                            .is_some_and(|name| interest.children.contains(name)))
+            })
         {
             changed = true;
         }
@@ -228,4 +250,9 @@ extern "C" fn events(
             state.observations.push(Observation::Change);
         }
     }
+}
+
+fn permissions(path: &Path) -> io::Result<(u32, u32, u32)> {
+    let metadata = super::files::open_root(path)?.metadata()?;
+    Ok((metadata.mode(), metadata.uid(), metadata.gid()))
 }

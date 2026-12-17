@@ -197,6 +197,13 @@ fn build(
     Ok(())
 }
 
+fn print_path(path: &Path) -> Result<String> {
+    let path = path.to_str().ok_or("print path is not UTF-8")?;
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    Ok(path.to_string())
+}
+
 pub(crate) fn print_options(
     input: &mut Input,
     spec: &Value,
@@ -216,10 +223,7 @@ pub(crate) fn print_options(
             let logical = actual.strip_prefix(staged_root.unwrap_or(&input.asset_base))?;
             Ok(Stylesheet {
                 css: fs::read_to_string(&actual)?,
-                path: logical
-                    .to_str()
-                    .ok_or("stylesheet path is not UTF-8")?
-                    .into(),
+                path: print_path(logical)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -243,10 +247,7 @@ pub(crate) fn print_job(
     let document_path = relative.join("book.html");
     Ok(PrintInput {
         html: publication.print_html_under(root)?,
-        document_path: document_path
-            .to_str()
-            .ok_or("print path is not UTF-8")?
-            .to_owned(),
+        document_path: print_path(&document_path)?,
         stylesheets,
         asset_root: root.to_owned(),
         settings: PrintSettings::default(),

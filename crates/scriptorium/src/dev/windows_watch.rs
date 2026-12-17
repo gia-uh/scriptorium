@@ -4,9 +4,11 @@ use std::{
     cell::UnsafeCell,
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
+    fs::OpenOptions,
     io,
     os::windows::{
         ffi::OsStringExt,
+        fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
@@ -14,14 +16,13 @@ use std::{
     sync::Mutex,
 };
 use windows_sys::Win32::{
-    Foundation::{
-        ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NOTIFY_ENUM_DIR, INVALID_HANDLE_VALUE,
-    },
+    Foundation::{ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NOTIFY_ENUM_DIR},
     Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
-        FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-        FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY, FILE_NOTIFY_CHANGE_SIZE,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile, ReadDirectoryChangesW,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
+        FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME,
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY,
+        FILE_NOTIFY_CHANGE_SIZE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, ReadDirectoryChangesW,
     },
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -54,19 +55,21 @@ impl Directory {
     fn open(path: &Path) -> io::Result<Self> {
         let directory = open_root(path)?;
         let identity = file_identity(&directory)?;
-        // Reopen the validated object itself for overlapped I/O, avoiding a
-        // race between resolving its name and registering the watch.
+        // Compare the opened watch handle itself with the verified directory.
+        // Checking the path alone would miss replacement during this open.
+        let handle = OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED | FILE_FLAG_OPEN_REPARSE_POINT,
+            )
+            .open(path)?;
+        if file_identity(&handle)? != identity {
+            return Err(io::Error::other(
+                "watched directory was replaced during open",
+            ));
+        }
         let mut watch = unsafe {
-            let handle = ReOpenFile(
-                directory.as_raw_handle(),
-                FILE_LIST_DIRECTORY,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-            );
-            if handle == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
-            }
-            let handle = OwnedHandle::from_raw_handle(handle);
             let event = CreateEventW(null(), 1, 0, null());
             if event.is_null() {
                 return Err(io::Error::last_os_error());
@@ -75,7 +78,7 @@ impl Directory {
                 identity,
                 all_children: false,
                 children: BTreeSet::new(),
-                handle,
+                handle: handle.into(),
                 _event: OwnedHandle::from_raw_handle(event),
                 pending: Box::new(Pending {
                     buffer: UnsafeCell::new([0; CAPACITY / size_of::<u32>()]),

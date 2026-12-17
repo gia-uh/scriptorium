@@ -17,9 +17,13 @@ from urllib.parse import urlsplit
 from pypdf import PdfReader
 
 
+class CheckFailed(RuntimeError):
+    pass
+
+
 def require(condition, message):
     if not condition:
-        raise RuntimeError(message)
+        raise CheckFailed(message)
 
 
 def wait_for(check, message, seconds=30):
@@ -83,10 +87,13 @@ class Session:
                     )
                     require(acl.returncode == 0, "launch file had an unexpected Windows DACL")
                 return self
-            except BaseException:
-                self.process.kill()
+            except Exception as error:
+                status = self.process.poll()
+                if status is None:
+                    self.process.kill()
                 self.process.communicate()
-                raise RuntimeError("private native startup or permission check failed") from None
+                detail = str(error) if isinstance(error, CheckFailed) else type(error).__name__
+                raise RuntimeError(f"private native startup failed ({detail}; exit {status})") from None
 
     def __exit__(self, *_):
         try:
@@ -151,6 +158,8 @@ def text(pdf):
 
 
 def main(binary):
+    if os.name == "posix":
+        os.umask(0o022)
     if os.name == "nt":
         # A runner service can start Python without a console. Attach a
         # console before launching the isolated process group for Ctrl+Break.
