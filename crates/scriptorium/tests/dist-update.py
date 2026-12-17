@@ -322,9 +322,18 @@ def windows_user_sid(root):
 
 def private_windows_root(root):
     user = windows_user_sid(root)
-    invoke(["icacls", root, "/inheritancelevel:r", "/grant:r", f"*{user}:(OI)(CI)F",
-            "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], cwd=root)
-    invoke(["icacls", root, "/setowner", f"*{user}"], cwd=root)
+    # Replace the entire inherited DACL. Removing inheritance with icacls
+    # alone can leave unrelated explicit grants on a runner-created directory.
+    command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$acl = [Security.AccessControl.DirectorySecurity]::new(); "
+        "$acl.SetSecurityDescriptorSddlForm($env:SCRIPTORIUM_FIXTURE_SDDL); "
+        "Set-Acl -LiteralPath $env:SCRIPTORIUM_FIXTURE_ACL_ROOT -AclObject $acl"
+    )
+    sddl = f"O:{user}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})"
+    invoke(["pwsh", "-NoProfile", "-Command", command], cwd=root,
+           env=dict(os.environ, SCRIPTORIUM_FIXTURE_SDDL=sddl,
+                    SCRIPTORIUM_FIXTURE_ACL_ROOT=str(root)))
     return user
 
 
@@ -352,6 +361,14 @@ def install(target, paths, basename, assets, version, root):
     invoke(command, cwd=root, env=env)
     binary = root / "installed" / ("scriptorium.exe" if windows else "scriptorium")
     actual, record = pair(binary)
+    if windows:
+        inventory = {
+            path.name: invoke(["icacls", path], cwd=root).stdout
+            for path in (root, binary.parent, binary, binary.with_name(RECEIPT))
+        }
+        Transcript(assets.requests.path.with_name("installer-acls.jsonl")).append(
+            {"fixture": root.name, "inventory": inventory}
+        )
     receipt = json.loads(record)
     Transcript(assets.requests.path.with_name("installer-receipts.jsonl")).append({
         "recorded": b64encode(record).decode("ascii"),
@@ -882,10 +899,11 @@ def brew_case(paths, basename, assets, scratch, evidence):
                HOMEBREW_LOGS=str(home / "logs"), HOMEBREW_TEMP=str(home / "tmp"),
                HOMEBREW_NO_ANALYTICS="1", HOMEBREW_NO_AUTO_UPDATE="1",
                HOMEBREW_NO_INSTALL_FROM_API="1", HOMEBREW_NO_INSTALL_CLEANUP="1",
+               HOMEBREW_NO_AUTOREMOVE="1",
                PATH=f"{prefix / 'bin'}{os.pathsep}{os.environ['PATH']}")
     for variable in ("HOMEBREW_PREFIX", "HOMEBREW_CELLAR", "HOMEBREW_REPOSITORY"):
         env.pop(variable, None)
-    lines = []
+    lines = Transcript(evidence / "homebrew.jsonl")
     invoke([brew, "tap-new", "--no-git", "draft/staging"], cwd=scratch, env=env, lines=lines)
     tap = Path(invoke([brew, "--repository", "draft/staging"], cwd=scratch, env=env).stdout.strip())
     assert tap.is_relative_to(prefix), tap
@@ -902,7 +920,7 @@ def brew_case(paths, basename, assets, scratch, evidence):
     assert invoke([binary, "--version"], cwd=scratch, env=env, lines=lines).stdout.strip() == f"scriptorium {NEW}"
     refusal = invoke([binary, "self", "update"], cwd=scratch, env=env, expected=2, lines=lines)
     assert "Homebrew owns this executable" in refusal.stderr
-    invoke([brew, "uninstall", "draft/staging/scriptorium"], cwd=scratch, env=env, lines=lines)
+    invoke([brew, "uninstall", "--ignore-dependencies", "draft/staging/scriptorium"], cwd=scratch, env=env, lines=lines)
     assert not binary.exists()
     (evidence / "homebrew.json").write_text(json.dumps(lines, indent=2), encoding="utf-8")
 

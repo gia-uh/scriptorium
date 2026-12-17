@@ -152,6 +152,9 @@ jobs:
       - if: matrix.version == '24.04'
         uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - if: matrix.version == '24.04'
+        uses: astral-sh/setup-uv@v5
+        with: { python-version: "3.12" }
       - name: Replay the pinned public examples with the archived CLI
         if: matrix.version == '24.04'
         run: |
