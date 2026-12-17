@@ -22,7 +22,7 @@ const RELEASE_ASSETS: &str = "https://release-assets.githubusercontent.com";
 pub(super) struct Profile {
     pub(super) name: &'static str,
     pub(super) api: Url,
-    redirect: Url,
+    pub(super) redirect: Url,
     key: VerifyingKey,
 }
 

@@ -35,6 +35,7 @@ pub(super) struct Binding {
     path: PathBuf,
     profile: String,
     origin: String,
+    asset_origin: String,
     key_sha256: String,
 }
 
@@ -45,6 +46,7 @@ impl Binding {
             path: image.into(),
             profile: profile.name.into(),
             origin: profile.api.as_str().into(),
+            asset_origin: profile.redirect.as_str().into(),
             key_sha256: profile.key_digest(),
         }
     }
@@ -72,6 +74,7 @@ pub(super) fn probe(image: &Path, profile: &Profile) -> Result<()> {
             binding.repo,
             binding.profile,
             binding.origin,
+            binding.asset_origin,
             binding.key_sha256
         ))?
     );
@@ -556,6 +559,7 @@ fn preflight(staged: &Path, scratch: &Path, version: &Version, profile: &Profile
         REPOSITORY,
         profile.name,
         profile.api.as_str(),
+        profile.redirect.as_str(),
         profile.key_digest(),
     ))?;
     if !output.status.success() || output.stdout.strip_suffix(b"\n") != Some(&expected) {

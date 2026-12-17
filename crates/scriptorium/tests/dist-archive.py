@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 import uuid
 
@@ -36,10 +37,65 @@ def check_linkage(binary: Path) -> None:
         modules = re.findall(r"^\s*([\w.-]+\.dll)\s*$", linked, flags=re.IGNORECASE | re.MULTILINE)
         assert modules, linked
         for module in modules:
-            assert not module.lower().startswith(("vcruntime", "msvcp")), module
+            assert not re.match(r"(vcruntime|msvcp)\d", module.lower()), module
             assert module.lower().startswith(("api-ms-win-", "ext-ms-win-")) or (stock / module).is_file(), module
         print(linked, end="")
         print(subprocess.check_output([tools[0], "/IMPORTS", str(binary)], text=True), end="")
+
+
+def windows_runtime_modules(binary: Path, root: Path, env: dict[str, str]) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    api = ctypes.WinDLL("psapi", use_last_error=True)
+    api.EnumProcessModulesEx.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.HMODULE), wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), wintypes.DWORD,
+    ]
+    api.EnumProcessModulesEx.restype = wintypes.BOOL
+    api.GetModuleFileNameExW.argtypes = [
+        wintypes.HANDLE, wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD,
+    ]
+    api.GetModuleFileNameExW.restype = wintypes.DWORD
+    (root / "abi.md").write_text(
+        "\n\n\\newpage\n\n".join(f"# Runtime page {index}\n\nA formula $x^2 + 1$."
+                                       for index in range(80)),
+        encoding="utf-8",
+    )
+    observed = set()
+    with subprocess.Popen(
+        [str(binary), "render", "abi.md", "--no-execute"], cwd=root, env=env,
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as renderer:
+        deadline = time.monotonic() + 120
+        try:
+            while renderer.poll() is None and time.monotonic() < deadline:
+                modules = (wintypes.HMODULE * 256)()
+                needed = wintypes.DWORD()
+                if api.EnumProcessModulesEx(int(renderer._handle), modules,
+                                            ctypes.sizeof(modules), ctypes.byref(needed), 3):
+                    count = needed.value // ctypes.sizeof(wintypes.HMODULE)
+                    assert 0 < count <= len(modules), count
+                    for module in modules[:count]:
+                        filename = ctypes.create_unicode_buffer(32768)
+                        length = api.GetModuleFileNameExW(int(renderer._handle), module,
+                                                          filename, len(filename))
+                        if length:
+                            observed.add(Path(filename.value))
+                time.sleep(0.02)
+            stdout, stderr = renderer.communicate(timeout=10)
+        finally:
+            if renderer.poll() is None:
+                renderer.kill()
+        assert renderer.returncode == 0, (stdout, stderr)
+    system = Path(env["SystemRoot"]).resolve()
+    assert len(observed) > 1, observed
+    for module in sorted(observed):
+        resolved = module.resolve()
+        assert resolved == binary.resolve() or resolved.is_relative_to(system), module
+        assert not re.match(r"(vcruntime|msvcp)\d", module.name.lower()), module
+        print(f"Loaded Windows module {resolved}")
+    assert (root / "abi.pdf").read_bytes().startswith(b"%PDF-")
 
 
 def check(directory: Path, target: str) -> None:
@@ -100,6 +156,9 @@ def check(directory: Path, target: str) -> None:
                 check=True, timeout=30,
             )
         try:
+            if windows:
+                windows_runtime_modules(binary, root, env)
+
             def call(*args: str):
                 return subprocess.run(
                     [*prefix, str(binary), *args], cwd=root, env=env, text=True,

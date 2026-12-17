@@ -40,7 +40,7 @@ status=0
 /fixture/scriptorium self update >/tmp/update.log 2>&1 || status=$?
 test "$status" -eq 2
 grep "no release public key" /tmp/update.log
-/fixture/scriptorium render /fixture/equation.md --no-execute -o /tmp/equation.pdf
+LD_DEBUG=libs /fixture/scriptorium render /fixture/equation.md --no-execute -o /tmp/equation.pdf
 test "$(head -c 5 /tmp/equation.pdf)" = "%PDF-"
 sha256sum /fixture/scriptorium /tmp/equation.pdf
 '

@@ -313,11 +313,15 @@ def serve_release(api, assets, key, archive, target, version, *, edit=None, sign
     return manifest, raw_signature, response
 
 
-def private_windows_root(root):
+def windows_user_sid(root):
     import csv
 
     raw = invoke(["whoami", "/user", "/fo", "csv", "/nh"], cwd=root).stdout
-    user = next(csv.reader(raw.splitlines()))[1]
+    return next(csv.reader(raw.splitlines()))[1]
+
+
+def private_windows_root(root):
+    user = windows_user_sid(root)
     invoke(["icacls", root, "/inheritancelevel:r", "/grant:r", f"*{user}:(OI)(CI)F",
             "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], cwd=root)
     invoke(["icacls", root, "/setowner", f"*{user}"], cwd=root)
@@ -349,11 +353,20 @@ def install(target, paths, basename, assets, version, root):
     binary = root / "installed" / ("scriptorium.exe" if windows else "scriptorium")
     actual, record = pair(binary)
     receipt = json.loads(record)
+    Transcript(assets.requests.path.with_name("installer-receipts.jsonl")).append({
+        "recorded": b64encode(record).decode("ascii"),
+        "installedExecutable": str(binary),
+        "installedSha256": actual,
+    })
     assert receipt["sha256"] == actual
     assert receipt["target"] == target
     assert receipt["version"] == version
     assert receipt["repo"] == REPO
-    assert Path(receipt["path"]).resolve() == binary.resolve()
+    recorded_path = Path(receipt["path"])
+    assert recorded_path.is_absolute()
+    # Rust retains a Windows extended-length path prefix. Compare the
+    # filesystem entry rather than Python's presentation of that prefix.
+    assert recorded_path.samefile(binary), (str(recorded_path), str(binary))
     return binary, env
 
 
@@ -659,6 +672,9 @@ def replace_fixture_image(binary, data):
     temporary = binary.with_name("fixture-replacement")
     temporary.write_bytes(data)
     temporary.chmod(0o700)
+    if os.name == "nt":
+        sid = windows_user_sid(binary.parent)
+        invoke(["icacls", temporary, "/setowner", f"*{sid}"], cwd=binary.parent)
     os.replace(temporary, binary)
 
 
@@ -763,8 +779,35 @@ def windows_acl_cases(target, scratch, paths, basename, key, api, assets, eviden
 
 
 def windows_handoff_cases(target, scratch, paths, basename, key, api, assets, evidence):
+    import ctypes
+    from ctypes import wintypes
+
     lines = Transcript(evidence / "windows-handoff.jsonl")
     archive = paths[NEW] / basename
+    root = scratch / "helper-start-failure"
+    binary, env = install(target, paths, basename, assets, OLD, root)
+    original = pair(binary)
+    occupied = binary.parent / ".scriptorium-update-helper.exe"
+    occupied.write_bytes(b"occupied fixture")
+    invoke(["icacls", occupied, "/setowner", f"*{windows_user_sid(root)}"], cwd=root)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                  ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                  wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.CreateFileW(str(occupied), 0x80000000, 0, None, 3, 0x80, None)
+    assert handle != ctypes.c_void_p(-1).value and handle is not None, ctypes.get_last_error()
+    try:
+        serve_release(api, assets, key, archive, target, NEW)
+        invoke([binary, "self", "update"], cwd=root, env=env, expected=1, lines=lines)
+        assert pair(binary) == original
+    finally:
+        assert kernel.CloseHandle(handle)
+    request_count = len(api.requests)
+    invoke([binary, "self", "update"], cwd=root, env=env, expected=1, lines=lines)
+    assert len(api.requests) == request_count and pair(binary) == original
     for rollback in (False, True):
         for ordinary_first in (False, True):
             root = scratch / f"ordering-{rollback}-{ordinary_first}"
