@@ -183,9 +183,14 @@ jobs:
           mkdir -p target/distrib
           for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
             source="$RUNNER_TEMP/native-archives/dist-$target"
-            (cd "$source" && for sum in *.sha256; do sha256sum --strict -c "$sum"; done)
+            extension=tar.gz
+            if test "$target" = x86_64-pc-windows-msvc; then extension=zip; fi
+            archive="scriptorium-cli-$target.$extension"
+            expected=$(awk 'NF { print $1; exit }' "$source/$archive.sha256")
+            test "${#expected}" = 64
+            printf '%s  %s\n' "$expected" "$source/$archive" | sha256sum --strict -c -
             cp "$source/$target-dist-manifest.json" target/distrib/
-            cp "$source"/*.sha256 target/distrib/
+            cp "$source/$archive.sha256" target/distrib/
           done
           "$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu/dist" build --artifacts global
           python crates/scriptorium/tests/wrap-dist-installers.py target/distrib

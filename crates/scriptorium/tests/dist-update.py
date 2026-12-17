@@ -224,13 +224,13 @@ def build(dist, repo, target, evidence, key, api, assets):
             )
             for file, original in originals:
                 if file.name == "dist-workspace.toml":
-                    config = original.decode().replace(
+                    config = original.decode().replace("\r\n", "\n").replace(
                         'hosting = ["github"]',
                         'hosting = ["simple", "github"]\n'
                         f'simple-download-url = "http://127.0.0.1:{assets.port}/install/{version}"\n'
                         'features = ["staging-update"]',
                     )
-                    file.write_text(config, encoding="utf-8")
+                    file.write_bytes(config.encode("utf-8"))
                 else:
                     file.write_bytes(original.replace(b"1.0.0-rc.1", version.encode()))
             artifact_root = evidence / label
@@ -318,8 +318,9 @@ def private_windows_root(root):
 
     raw = invoke(["whoami", "/user", "/fo", "csv", "/nh"], cwd=root).stdout
     user = next(csv.reader(raw.splitlines()))[1]
-    invoke(["icacls", root, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)(F)",
-            "*S-1-5-18:(OI)(CI)(F)", "*S-1-5-32-544:(OI)(CI)(F)"], cwd=root)
+    invoke(["icacls", root, "/inheritancelevel:r", "/grant:r", f"*{user}:(OI)(CI)F",
+            "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], cwd=root)
+    invoke(["icacls", root, "/setowner", f"*{user}"], cwd=root)
     return user
 
 
@@ -412,6 +413,12 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     api.serve(f"/repos/{REPO}/releases/tags/v{OLD}",
               json.dumps({"tag_name": "v" + OLD, "assets": [{"name": basename, "id": 99}]}).encode())
     api.serve(f"/repos/{REPO}/releases/assets/99", (paths[OLD] / basename).read_bytes())
+    request_count = len(api.requests)
+    serve_release(api, assets, key, paths[OLD] / basename, target, OLD,
+                  edit=lambda manifest: manifest.update(expires="2000-01-01T00:00:00Z"))
+    call("self", "update", expected=1)
+    assert pair(binary) == original
+    assert len(api.requests) == request_count + 3
     for minimum in ("6..8", "6.8x", "6.4294967296", "6.8.0+local"):
         failed(edit=lambda manifest: manifest["targets"][0].update(min_os=minimum))
     for edit in (
@@ -424,6 +431,8 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
         lambda manifest: manifest["targets"][0].update(bytes=512 * 1024 * 1024 + 1),
     ):
         failed(edit=edit)
+    failed(changes=lambda discovery: discovery["assets"].pop(0), discovery_only=True)
+    failed(changes=lambda discovery: discovery["assets"].pop())
     failed(signature=False)
     failed(route=lambda: api.serve(
         f"/repos/{REPO}/releases/assets/2",
@@ -451,6 +460,15 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     failed(route=lambda: api.serve(manifest_route, b"x" * (1024 * 1024 + 1)))
     failed(route=lambda: api.serve(archive_route, b"x", **{"Content-Length": "1048576"}))
     failed(route=lambda: api.serve(archive_route, b"x", Delay="33"))
+
+    def substitute_archive_and_checksums():
+        substitute = b"substituted archive and checksums"
+        claim = json.loads(api.routes[manifest_route][1])
+        claim["targets"][0].update(bytes=len(substitute), sha256=digest(substitute))
+        api.serve(manifest_route, json.dumps(claim).encode())
+        api.serve(archive_route, substitute)
+
+    failed(route=substitute_archive_and_checksums)
     for destination in (
         f"https://127.0.0.1:{assets.port}/archive",
         f"http://127.0.0.1:{api.port}/archive",
@@ -491,6 +509,26 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
                     expected=2, lines=receipts)
     assert "Cargo owns this executable" in result.stderr
     assert len(api.requests) == request_count
+    if not windows:
+        inventory = cargo / ".crates2.json"
+        inventory.chmod(0)
+        try:
+            invoke([cargo_image, "self", "update"], cwd=root,
+                   env=dict(env, PATH="", CARGO_INSTALL_ROOT=str(cargo)),
+                   expected=2, lines=receipts)
+            assert len(api.requests) == request_count
+        finally:
+            inventory.chmod(0o600)
+
+    unknown = root / "unknown"
+    unknown.mkdir()
+    if windows:
+        private_windows_root(unknown)
+    unknown_image = unknown / binary.name
+    shutil.copy2(binary, unknown_image)
+    invoke([unknown_image, "self", "update"], cwd=root, env=env, expected=2, lines=receipts)
+    assert len(api.requests) == request_count
+    assert not (unknown / RECEIPT).exists()
 
     manifest, signature, discovery = serve_release(
         api, assets, key, archive, target, NEW, redirect=True
@@ -698,9 +736,9 @@ def windows_acl_cases(target, scratch, paths, basename, key, api, assets, eviden
         serve_release(api, assets, key, old_archive, target, OLD)
         before = len(api.requests)
         if case == "read-only-users":
-            invoke(["icacls", directory, "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], cwd=root)
+            invoke(["icacls", directory, "/grant", "*S-1-5-32-545:(OI)(CI)RX"], cwd=root)
         elif case == "inherited-users-modify":
-            invoke(["icacls", root, "/grant", "*S-1-5-32-545:(OI)(CI)(M)"], cwd=root)
+            invoke(["icacls", root, "/grant", "*S-1-5-32-545:(OI)(CI)M"], cwd=root)
         elif case == "everyone-create":
             invoke(["icacls", directory, "/grant", "*S-1-1-0:(WD)"], cwd=root)
         elif case == "parent-delete-child":
@@ -937,7 +975,10 @@ def main():
         for group in groups:
             record(group, target, scratch, paths, basename, key, api, assets, evidence)
         if target.endswith("-darwin"):
-            record(brew_case, paths, basename, assets, scratch, evidence)
+            # Homebrew's install sandbox allows writes in Darwin's default
+            # temporary directory and rejects a brew executable located there.
+            with tempfile.TemporaryDirectory(prefix="scriptorium-brew-", dir=evidence.parent) as brew_root:
+                record(brew_case, paths, basename, assets, Path(brew_root).resolve(), evidence)
         if failures:
             raise RuntimeError(f"Staged acceptance failed: {', '.join(failures)}")
 

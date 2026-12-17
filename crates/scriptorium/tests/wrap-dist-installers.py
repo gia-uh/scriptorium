@@ -93,6 +93,24 @@ def wrap_powershell(text: str, checksums: dict[str, str]) -> str:
   }
 ''',
     )
+    text = replace_once(
+        text,
+        "  $dest_dir = New-Item -Force -ItemType Directory -Path $dest_dir\n",
+        '''  $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  function Set-ScriptoriumOwner([string]$path) {
+    $permissions = Get-Acl -LiteralPath $path -ErrorAction Stop
+    if ($permissions.GetOwner([Security.Principal.SecurityIdentifier]) -ne $currentSid) {
+      $permissions.SetOwner($currentSid)
+      Set-Acl -LiteralPath $path -AclObject $permissions -ErrorAction Stop
+    }
+  }
+  $alreadyExists = Test-Path -LiteralPath $dest_dir
+  $dest_dir = New-Item -Force -ItemType Directory -Path $dest_dir
+  if (-not $alreadyExists) {
+    Set-ScriptoriumOwner "$dest_dir"
+  }
+''',
+    )
     return replace_once(
         text,
         '    Copy-Item "$bin_path" -Destination "$dest_dir" -ErrorAction Stop\n',
@@ -110,14 +128,18 @@ def wrap_powershell(text: str, checksums: dict[str, str]) -> str:
       $stageBinary = Join-Path $staging "scriptorium.exe"
       $stageReceipt = Join-Path $staging "receipt"
       [IO.File]::Copy("$bin_path", $stageBinary)
+      Set-ScriptoriumOwner $stageBinary
       [IO.File]::Move($stageBinary, $binary)
       $receiptData = & $binary --internal-install-receipt powershell
       if ($LASTEXITCODE -ne 0) {
         throw "Could not prepare the Scriptorium installation receipt."
       }
       [IO.File]::WriteAllText($stageReceipt, [string]$receiptData, [Text.UTF8Encoding]::new($false))
-      $lock = [IO.File]::Open((Join-Path "$dest_dir" ".scriptorium-update.lock"), [IO.FileMode]::CreateNew)
+      Set-ScriptoriumOwner $stageReceipt
+      $lockPath = Join-Path "$dest_dir" ".scriptorium-update.lock"
+      $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew)
       $lock.Dispose()
+      Set-ScriptoriumOwner $lockPath
       [IO.File]::Move($stageReceipt, $receiptPath)
     } finally {
       [IO.Directory]::Delete($staging, $true)

@@ -239,11 +239,32 @@ pub(super) fn make_private(path: &Path) -> Result<()> {
         {
             return last_error();
         }
+        let mut existing = Descriptor(null_mut());
+        let mut current_owner = null_mut();
+        let status = GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut current_owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut existing.0,
+        );
+        if status != 0 {
+            return Err(Error::from_raw_os_error(status as i32).into());
+        }
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let (owner_flag, owner) = if !current_owner.is_null() && EqualSid(current_owner, sid) != 0 {
+            (0, null_mut())
+        } else {
+            (OWNER_SECURITY_INFORMATION, sid)
+        };
         let status = SetNamedSecurityInfoW(
             name.as_ptr(),
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
+            owner_flag | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            owner,
             null_mut(),
             acl,
             null_mut(),
