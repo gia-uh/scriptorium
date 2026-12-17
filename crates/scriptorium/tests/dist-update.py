@@ -406,7 +406,7 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     def call(*args, expected=0):
         return invoke([binary, *args], cwd=root, env=env, expected=expected, lines=receipts)
 
-    def failed(*, changes=None, route=None, discovery_only=False, **options):
+    def failed(*, changes=None, route=None, discovery_only=False, before_archive=False, **options):
         _, _, discovery = serve_release(api, assets, key, archive, target, NEW, **options)
         if changes:
             changes(discovery)
@@ -421,6 +421,9 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
         assert all(path == STABLE or path.startswith(f"/repos/{REPO}/releases/assets/") for path, _ in used)
         if discovery_only:
             assert len(used) == 1, used
+        if before_archive:
+            assert len(used) == 3, used
+            assert [path.rsplit("/", 1)[-1] for path, _ in used[1:]] == ["1", "2"], used
 
     before = len(api.requests)
     assert call("--version").stdout.strip() == f"scriptorium {OLD}"
@@ -478,8 +481,8 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     ))
     failed(edit=lambda manifest: manifest.update(expires="2000-01-01T00:00:00Z"))
     failed(edit=lambda manifest: manifest.update(tag="v1.0.2"))
-    failed(edit=lambda manifest: manifest.update(targets=[]))
-    failed(edit=lambda manifest: manifest["targets"][0].update(min_os="999.0"))
+    failed(edit=lambda manifest: manifest.update(targets=[]), before_archive=True)
+    failed(edit=lambda manifest: manifest["targets"][0].update(min_os="999.0"), before_archive=True)
     failed(overwrite=b"wrong")
     failed(overwrite=b"wrong", edit=lambda manifest: manifest["targets"][0].update(bytes=5))
     member, executable = archive_member(archive, target)
@@ -496,6 +499,20 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     manifest_route = f"/repos/{REPO}/releases/assets/1"
     signature_route = f"/repos/{REPO}/releases/assets/2"
     archive_route = f"/repos/{REPO}/releases/assets/3"
+
+    def replace_signed_manifest(transform):
+        body = transform(api.routes[manifest_route][1])
+        api.serve(manifest_route, body)
+        api.serve(signature_route, key.sign(body))
+
+    for transform in (
+        lambda body: b'{"schema":1,' + body[1:],
+        lambda body: body.replace(b'"min_os":', b'"min_os":"0","min_os":', 1),
+        lambda body: b'{"unknown":0,' + body[1:],
+        lambda body: body.replace(b'"stable"', b'"\xff"', 1),
+    ):
+        failed(route=lambda: replace_signed_manifest(transform), before_archive=True)
+
     failed(route=lambda: api.serve(manifest_route, b"", status=404))
     failed(route=lambda: api.serve(signature_route, b"x" * 65))
     failed(route=lambda: api.serve(signature_route, b"x" * 63))
@@ -551,14 +568,28 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
                     expected=2, lines=receipts)
     assert "Cargo owns this executable" in result.stderr
     assert len(api.requests) == request_count
-    if not windows:
-        inventory = cargo / ".crates2.json"
+    inventory = cargo / ".crates2.json"
+
+    def unreadable_inventory():
+        try:
+            inventory.read_bytes()
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("The test install inventory is readable.")
+        rejected = invoke([cargo_image, "self", "update"], cwd=root,
+                          env=dict(env, PATH="", CARGO_INSTALL_ROOT=str(cargo)),
+                          expected=2, lines=receipts)
+        assert "unknown" in rejected.stderr.lower(), rejected.stderr
+        assert len(api.requests) == request_count
+
+    if windows:
+        with exclusive_windows_file(inventory):
+            unreadable_inventory()
+    else:
         inventory.chmod(0)
         try:
-            invoke([cargo_image, "self", "update"], cwd=root,
-                   env=dict(env, PATH="", CARGO_INSTALL_ROOT=str(cargo)),
-                   expected=2, lines=receipts)
-            assert len(api.requests) == request_count
+            unreadable_inventory()
         finally:
             inventory.chmod(0o600)
 
@@ -817,10 +848,27 @@ def windows_acl_cases(target, scratch, paths, basename, key, api, assets, eviden
         assert pair(binary) == old, case
 
 
-def windows_handoff_cases(target, scratch, paths, basename, key, api, assets, evidence):
+@contextmanager
+def exclusive_windows_file(file):
     import ctypes
     from ctypes import wintypes
 
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                  ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                  wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.CreateFileW(str(file), 0x80000000, 0, None, 3, 0x80, None)
+    assert handle != ctypes.c_void_p(-1).value and handle is not None, ctypes.get_last_error()
+    try:
+        yield
+    finally:
+        assert kernel.CloseHandle(handle)
+
+
+def windows_handoff_cases(target, scratch, paths, basename, key, api, assets, evidence):
     lines = Transcript(evidence / "windows-handoff.jsonl")
     archive = paths[NEW] / basename
     root = scratch / "helper-start-failure"
@@ -829,21 +877,10 @@ def windows_handoff_cases(target, scratch, paths, basename, key, api, assets, ev
     occupied = binary.parent / ".scriptorium-update-helper.exe"
     occupied.write_bytes(b"occupied fixture")
     invoke(["icacls", occupied, "/setowner", f"*{windows_user_sid(root)}"], cwd=root)
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                  ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
-                                  wintypes.HANDLE]
-    kernel.CreateFileW.restype = wintypes.HANDLE
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel.CloseHandle.restype = wintypes.BOOL
-    handle = kernel.CreateFileW(str(occupied), 0x80000000, 0, None, 3, 0x80, None)
-    assert handle != ctypes.c_void_p(-1).value and handle is not None, ctypes.get_last_error()
-    try:
+    with exclusive_windows_file(occupied):
         serve_release(api, assets, key, archive, target, NEW)
         invoke([binary, "self", "update"], cwd=root, env=env, expected=1, lines=lines)
         assert pair(binary) == original
-    finally:
-        assert kernel.CloseHandle(handle)
     request_count = len(api.requests)
     invoke([binary, "self", "update"], cwd=root, env=env, expected=1, lines=lines)
     assert len(api.requests) == request_count and pair(binary) == original

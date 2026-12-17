@@ -85,11 +85,16 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn manager(image: &Path) -> Result<Option<Manager>> {
-    match (brew_owner(image)?, cargo_owner(image)?) {
+    let claims = brew_owner(image)
+        .and_then(|brew| cargo_owner(image).map(|cargo| (brew, cargo)))
+        .map_err(|error| {
+            format!("Package ownership is unknown: {error} Replace it manually with an independently verified archive.")
+        })?;
+    match claims {
         (true, false) => Ok(Some(Manager::Brew)),
         (false, true) => Ok(Some(Manager::Cargo)),
         (false, false) => Ok(None),
-        (true, true) => Err("More than one package manager claims this executable.".into()),
+        (true, true) => Err("More than one package manager claims this executable. Replace it manually with an independently verified archive.".into()),
     }
 }
 

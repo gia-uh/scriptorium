@@ -356,9 +356,23 @@ mod tests {
     #[test]
     fn parses_linux_suffixes_without_weakening_signed_floors() {
         let linux = "x86_64-unknown-linux-gnu";
+        let mut manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": 1, "repo": REPOSITORY, "channel": "stable", "tag": "v1.0.0",
+            "version": "1.0.0", "expires": "2099-12-31T23:59:59Z",
+            "targets": [{
+                "triple": linux, "min_os": "6.8", "asset": "scriptorium.tar.gz",
+                "bytes": 10, "sha256": "0".repeat(64), "executable": "scriptorium",
+                "exe_bytes": 1, "exe_sha256": "0".repeat(64)
+            }]
+        }))
+        .unwrap();
         for value in ["6.8.0-52-generic", "6.8.0+local"] {
             assert_eq!(host_version(linux, value).unwrap(), [6, 8, 0]);
             assert!(dotted(value).is_err());
+            manifest.targets[0].min_os = "6.8".into();
+            assert!(manifest.target(linux, value).is_ok());
+            manifest.targets[0].min_os = "6.8.1".into();
+            assert!(manifest.target(linux, value).is_err());
         }
         for value in [
             "",
