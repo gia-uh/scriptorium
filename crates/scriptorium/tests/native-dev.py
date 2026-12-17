@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import signal
 import stat
 import subprocess
@@ -34,6 +35,48 @@ def wait_for(check, message, seconds=30):
             return result
         time.sleep(0.04)
     raise RuntimeError(message)
+
+
+def verify_windows_acl(path):
+    import ctypes
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    pointer = ctypes.c_void_p
+    security.GetFileSecurityW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, pointer, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    security.GetFileSecurityW.restype = wintypes.BOOL
+    security.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        pointer, wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(pointer), ctypes.POINTER(wintypes.DWORD),
+    ]
+    security.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+    kernel.LocalFree.argtypes = [pointer]
+    kernel.LocalFree.restype = pointer
+
+    owner_and_dacl = 0x5
+    needed = wintypes.DWORD()
+    security.GetFileSecurityW(str(path), owner_and_dacl, None, 0, ctypes.byref(needed))
+    require(needed.value > 0, f"security descriptor size query failed ({ctypes.get_last_error()})")
+    descriptor = ctypes.create_string_buffer(needed.value)
+    require(security.GetFileSecurityW(
+        str(path), owner_and_dacl, descriptor, needed, ctypes.byref(needed),
+    ), f"security descriptor read failed ({ctypes.get_last_error()})")
+    text = pointer()
+    require(security.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        descriptor, 1, owner_and_dacl, ctypes.byref(text), None,
+    ), f"security descriptor conversion failed ({ctypes.get_last_error()})")
+    try:
+        # Protected DACL, one unconditional file-access ACE, for its owner.
+        raw = ctypes.wstring_at(text)
+        require(re.fullmatch(
+            r"O:([A-Z0-9-]+)D:P(?:AI)?\(A;;(?:FA|0x1f01ff);;;\1\)", raw, re.I,
+        ) is not None, "launch file did not have a protected owner-only DACL")
+    finally:
+        kernel.LocalFree(text)
 
 
 class Session:
@@ -80,28 +123,7 @@ class Session:
                     require(stat.S_IMODE(self.file.parent.stat().st_mode) == 0o700,
                             "session directory was not owner-only")
                 else:
-                    path = str(self.file).removeprefix("\\\\?\\")
-                    acl = subprocess.run(
-                        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                         "try { "
-                         "$acl=(Get-Acl -LiteralPath $env:PREVIEW_ACL_PATH -ErrorAction Stop); "
-                         "$raw=[System.Security.AccessControl.RawSecurityDescriptor]::new("
-                         "$acl.GetSecurityDescriptorBinaryForm(),0); "
-                         "$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
-                         "if ($raw.Owner.Value -ne $sid) {exit 21}; "
-                         "if (($raw.ControlFlags -band 4096) -eq 0) {exit 22}; "
-                         "if ($raw.DiscretionaryAcl.Count -ne 1) {exit 23}; "
-                         "$ace=$raw.DiscretionaryAcl[0]; "
-                         "if ($ace.SecurityIdentifier.Value -ne $sid) {exit 24}; "
-                         "if ($ace.AccessMask -ne 2032127 -or "
-                         "$ace.AceQualifier.ToString() -ne 'AccessAllowed' -or "
-                         "$ace.AceFlags -ne 0) {exit 25}; exit 0 "
-                         "} catch {exit 20}"],
-                        env={**os.environ, "PREVIEW_ACL_PATH": path},
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-                    )
-                    require(acl.returncode == 0,
-                            f"launch file Windows DACL verification returned {acl.returncode}")
+                    verify_windows_acl(self.file)
                 return self
             except Exception as error:
                 status = self.process.poll()
