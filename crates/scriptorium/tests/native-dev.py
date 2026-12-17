@@ -63,7 +63,10 @@ class Session:
                 require(receipt and "://" not in receipt, "invalid launch receipt")
                 self.file = Path(receipt)
                 require(self.file.is_absolute(), "launch receipt was relative")
-                require(self.file.resolve().is_relative_to(self.runtime.resolve()),
+                # Windows can print an absolute verbatim path. Match the
+                # actual directory instead of comparing its spelling.
+                require(any(parent.exists() and parent.samefile(self.runtime)
+                            for parent in self.file.parents),
                         "launch file was outside the isolated runtime")
                 private = urlsplit(self.file.read_text(encoding="ascii"))
                 self.token = private.fragment
@@ -85,7 +88,7 @@ class Session:
                          "[Security.Principal.SecurityIdentifier])); "
                          "if ($rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid "
                          "-or $rules[0].AccessControlType -ne 'Allow') {exit 1}"],
-                        env={**os.environ, "PREVIEW_ACL_PATH": str(self.file)},
+                        env={**os.environ, "PREVIEW_ACL_PATH": str(self.file).removeprefix("\\\\?\\")},
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
                     )
                     require(acl.returncode == 0, "launch file had an unexpected Windows DACL")
@@ -139,10 +142,20 @@ class Session:
         return json.loads(body)
 
     def ready(self, after=0):
-        return wait_for(
-            lambda: (state := self.state())["exportable"] and state["revision"] > after and state,
-            "preview never offered the new revision",
-        )
+        latest = {}
+
+        def check():
+            latest.update(self.state())
+            return latest["exportable"] and latest["revision"] > after and latest
+
+        try:
+            return wait_for(check, "preview never offered the new revision")
+        except RuntimeError as error:
+            # request() already checked this response for the launch capability.
+            phase = latest.get("phase")
+            revision = latest.get("revision")
+            diagnostic = latest.get("error")
+            raise RuntimeError(f"{error} (phase {phase}, revision {revision}, error {diagnostic})") from None
 
     def preview(self, state, expected):
         revision = state["revision"]

@@ -24,7 +24,6 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Instant,
 };
-use url::Url;
 
 pub(super) struct Edition {
     pub name: String,
