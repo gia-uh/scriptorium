@@ -17,6 +17,7 @@ zip = { version = "4.6", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 base64 = "0.22"
 cssparser = "0.38"
+data-url = "0.3"
 getrandom = "0.4"
 html5ever = "0.40"
 libc = "0.2"

@@ -8,6 +8,8 @@
         if (!/^[0-9a-f]{64}$/.test(capability) || running) return;
         running = true;
 
+        const listeners = new AbortController();
+        const listenerOptions = { signal: listeners.signal };
         const get = id => document.getElementById(id);
         const unit = get("unit");
         const edition = get("edition");
@@ -64,6 +66,23 @@
                 .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
         }
 
+        async function fetchFrameAssets(data, revision) {
+            const entries = await Promise.all(data.assets.map(async id => {
+                if (!/^[a-f0-9]{32}-[0-9]+$/.test(id)) throw new Error("Invalid preview asset");
+                const response = await request(`/assets/${revision}/${id}`);
+                if (!response.ok) throw new Error("Preview asset is unavailable");
+                const blob = await response.blob();
+                const url = await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.addEventListener("load", () => resolve(reader.result), { once: true });
+                    reader.addEventListener("error", () => reject(reader.error), { once: true });
+                    reader.readAsDataURL(blob);
+                });
+                return [`data:,scriptorium-${id}.`, url];
+            }));
+            for (const [marker, url] of entries) data.html = data.html.replaceAll(marker, () => url);
+        }
+
         function localFrame(data, restore, anchor, currentGeneration) {
             const child = document.createElement("iframe");
             child.title = "Web preview";
@@ -102,7 +121,7 @@
                 const target = shown.links[data.link];
                 selectUnit(target.unit, target.anchor);
             }
-        });
+        }, listenerOptions);
 
         function closest(oldItems, newItems, oldId) {
             const index = oldItems.indexOf(oldId);
@@ -145,6 +164,8 @@
                     const response = await request(`/unit/${current.revision}/${selected.id}`);
                     if (!response.ok) throw new Error("Web preview is unavailable");
                     const data = await response.json();
+                    if (next !== generation) return;
+                    await fetchFrameAssets(data, current.revision);
                     if (next !== generation) return;
                     const restore = !explicit && position?.unit === selected.id ? position : undefined;
                     const replacement = localFrame(data, restore, anchor, next);
@@ -223,7 +244,7 @@
                 exporting = false;
                 button.disabled = !state?.exportable;
             }
-        });
+        }, listenerOptions);
 
         function notifySelection() {
             if (state && edition.value && unit.value !== "") {
@@ -233,16 +254,16 @@
             }
         }
 
-        unit.addEventListener("change", () => selectUnit(unit.value));
+        unit.addEventListener("change", () => selectUnit(unit.value), listenerOptions);
         edition.addEventListener("change", () => {
             selectedEdition = edition.value;
             notifySelection();
             refreshFrame().catch(error => setError(error.message));
-        });
+        }, listenerOptions);
         view.addEventListener("change", () => {
             if (view.value !== "web") notifySelection();
             refreshFrame().catch(error => setError(error.message));
-        });
+        }, listenerOptions);
 
         function update(next) {
             const old = state?.display?.units ?? [];
@@ -287,6 +308,7 @@
                 if (response.status === 403) {
                     clearFrame();
                     running = false;
+                    listeners.abort();
                     get("reopen").hidden = false;
                     get("session").hidden = true;
                     return;

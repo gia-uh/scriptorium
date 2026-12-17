@@ -1691,6 +1691,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "base64",
  "cssparser",
+ "data-url",
  "getrandom 0.4.4",
  "html5ever",
  "libc",

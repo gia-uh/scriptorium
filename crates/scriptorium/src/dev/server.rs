@@ -520,6 +520,17 @@ impl Coordinator {
 
     fn read(&self, request: Request, path: &str) {
         let parts: Vec<_> = path.split('/').collect();
+        if let ["", "assets", revision, id] = *parts.iter().as_slice() {
+            let resource = self
+                .display
+                .as_ref()
+                .filter(|(passed, _)| revision.parse::<u64>() == Ok(*passed))
+                .and_then(|(_, data)| data.asset(id));
+            return match resource {
+                Some(asset) => http::send(request, 200, &asset.media_type, asset.bytes.clone()),
+                None => http::text(request, 404, "Asset unavailable"),
+            };
+        }
         if let ["", "unit", revision, unit] = *parts.iter().as_slice() {
             let data = self
                 .display

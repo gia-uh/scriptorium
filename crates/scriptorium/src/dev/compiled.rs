@@ -7,7 +7,7 @@ use super::{
     snapshot::{CaptureChanged, Snapshot},
     watch::Watch,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use data_url::DataUrl;
 use scriptorium_core::{
     Execution, InterpreterInput, Options, Publication, RecordedExecution, Result, compile_edition,
     compile_recording_in_snapshot, compile_replaying_execution,
@@ -15,7 +15,9 @@ use scriptorium_core::{
 use scriptorium_pdf::PrintInput;
 use serde_json::{Value as Json, json};
 use serde_yaml::Value;
+use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -57,6 +59,56 @@ pub(super) struct Unit {
     keys: Vec<Option<BlockKey>>,
     heading: Option<usize>,
     aliases: BTreeSet<String>,
+    asset_ids: Vec<String>,
+}
+
+pub(super) struct AssetBody {
+    pub media_type: String,
+    pub bytes: Arc<[u8]>,
+}
+
+struct Assets {
+    marker: String,
+    bodies: Vec<AssetBody>,
+    fingerprints: BTreeMap<[u8; 32], usize>,
+}
+
+impl Assets {
+    fn new(marker: String) -> Self {
+        Self {
+            marker,
+            bodies: Vec::new(),
+            fingerprints: BTreeMap::new(),
+        }
+    }
+
+    fn register(&mut self, media_type: &str, bytes: Vec<u8>) -> String {
+        let mut digest = Sha256::new();
+        digest.update(media_type);
+        digest.update([0]);
+        digest.update(&bytes);
+        let id = self
+            .fingerprints
+            .entry(digest.finalize().into())
+            .or_insert_with(|| {
+                let id = self.bodies.len();
+                self.bodies.push(AssetBody {
+                    media_type: media_type.into(),
+                    bytes: bytes.into(),
+                });
+                id
+            });
+        format!("{}-{id}", self.marker)
+    }
+
+    fn get(&self, id: &str) -> Option<&AssetBody> {
+        let index = id
+            .strip_prefix(&self.marker)?
+            .strip_prefix('-')?
+            .parse::<usize>()
+            .ok()?;
+        self.bodies.get(index)
+    }
 }
 
 pub(super) struct Compiled {
@@ -71,6 +123,7 @@ pub(super) struct Compiled {
     compile_ms: u128,
     cells_ms: u128,
     interpreters: Vec<InterpreterInput>,
+    assets: Assets,
 }
 
 impl Compiled {
@@ -104,9 +157,14 @@ impl Compiled {
             "html": html,
             "blocks": frame.blocks,
             "links": links,
+            "assets": self.units[index].asset_ids,
             "policy": http::child_policy(),
             "reporter": http::REPORTER,
         }))
+    }
+
+    pub fn asset(&self, id: &str) -> Option<&AssetBody> {
+        self.assets.get(id)
     }
 
     fn resolve_link(&self, current: usize, destination: &str) -> Option<(usize, String)> {
@@ -284,10 +342,13 @@ impl Compiled {
         web.resolve_preview_references();
         let mut warnings = snapshot.notices.clone();
         warnings.extend(web.warnings.iter().cloned());
+        let assets = RefCell::new(Assets::new(marker.clone()));
         let resources = Resources {
             snapshot: &snapshot,
             root: snapshot.working(),
             base: &snapshot.input.asset_base,
+            assets: &assets,
+            selected: RefCell::new(BTreeSet::new()),
         };
         let divisions = web.units();
         let units: Vec<_> = web
@@ -361,6 +422,7 @@ impl Compiled {
                     keys,
                     heading,
                     aliases,
+                    asset_ids: resources.selected.take().into_iter().collect(),
                 })
             })
             .collect::<Result<_>>()?;
@@ -408,6 +470,7 @@ impl Compiled {
                 .as_ref()
                 .map_or(0, |record| record.elapsed().as_millis()),
             interpreters,
+            assets: assets.into_inner(),
         })
     }
 
@@ -436,6 +499,8 @@ struct Resources<'a> {
     snapshot: &'a Snapshot,
     root: &'a Path,
     base: &'a Path,
+    assets: &'a RefCell<Assets>,
+    selected: RefCell<BTreeSet<String>>,
 }
 
 impl Resources<'_> {
@@ -466,16 +531,22 @@ impl Resources<'_> {
     }
 
     fn asset(&self, base: &Path, reference: &str) -> Option<String> {
-        if let Some((media, _)) = reference
-            .strip_prefix("data:")
-            .and_then(|value| value.split_once(','))
+        if reference
+            .get(..5)
+            .is_some_and(|head| head.eq_ignore_ascii_case("data:"))
         {
-            let media = media.split(';').next()?;
-            return matches!(
-                media.split('/').next()?,
-                "image" | "font" | "audio" | "video"
-            )
-            .then(|| reference.to_owned());
+            let data = DataUrl::process(reference).ok()?;
+            let media = data.mime_type();
+            if !matches!(media.type_.as_str(), "image" | "font" | "audio" | "video") {
+                return None;
+            }
+            let media_type = format!("{}/{}", media.type_, media.subtype);
+            let (bytes, fragment) = data.decode_to_vec().ok()?;
+            return Some(self.register(
+                &media_type,
+                bytes,
+                fragment.map(|id| id.to_percent_encoded()),
+            ));
         }
         let (path, fragment) = self.path(base, reference)?;
         let media = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
@@ -496,9 +567,14 @@ impl Resources<'_> {
             "webm" => "video/webm",
             _ => return None,
         };
-        let encoded = STANDARD.encode(self.bytes(&path)?);
+        Some(self.register(media, self.bytes(&path)?, fragment))
+    }
+
+    fn register(&self, media: &str, bytes: Vec<u8>, fragment: Option<String>) -> String {
+        let id = self.assets.borrow_mut().register(media, bytes);
+        self.selected.borrow_mut().insert(id.clone());
         let suffix = fragment.map(|name| format!("#{name}")).unwrap_or_default();
-        Some(format!("data:{media};base64,{encoded}{suffix}"))
+        format!("data:,scriptorium-{id}.{suffix}")
     }
 
     fn stylesheet(&self, base: &Path, reference: &str, ancestors: &[PathBuf]) -> Option<String> {
