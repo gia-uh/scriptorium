@@ -37,6 +37,7 @@ use super::{
 pub(super) const OUTCOME: &str = ".scriptorium-update-result.json";
 pub(super) const HANDOFF: &str = ".scriptorium-update-handoff.json";
 pub(super) const HELPER: &str = ".scriptorium-update-helper.exe";
+pub(super) const RECOVERY_HELPER: &str = ".scriptorium-update-recovery.exe";
 const CONSUMED: &str = ".scriptorium-update-consumed.json";
 
 #[derive(Deserialize, Serialize)]
@@ -264,10 +265,12 @@ pub(super) fn resume(
             }
         }
     }
-    let helper = dir.join(HELPER);
-    if transaction::exists(&helper)? {
-        windows_access::protected_file(&helper)?;
-        fs::remove_file(helper)?;
+    for name in [HELPER, RECOVERY_HELPER] {
+        let helper = dir.join(name);
+        if transaction::exists(&helper)? {
+            windows_access::protected_file(&helper)?;
+            fs::remove_file(helper)?;
+        }
     }
     transaction::installed_receipt(image, dir)?;
     let mut outcome = read_outcome(image, dir, profile)?;
@@ -290,11 +293,25 @@ pub(super) fn resume(
 }
 
 pub(super) fn handoff(image: &Path, dir: &Path, journal: &Journal, activate: bool) -> Result<u8> {
-    let helper = dir.join(HELPER);
+    // The failed activation's image may still be held open after its process
+    // exits. Recovery runs a copy of the current image from a separate path.
+    let name = if activate { HELPER } else { RECOVERY_HELPER };
+    let helper = dir.join(name);
     windows_access::protected_file(image)?;
-    transaction::copy_to(dir, HELPER, 0o700, image)?;
     let current = std::env::current_exe()?;
-    if ownership::hash(&helper)? != ownership::hash(&current)? {
+    let expected = ownership::hash(&current)?;
+    let reusable = if transaction::exists(&helper)? {
+        windows_access::protected_file(&helper)?;
+        ownership::hash(&helper).is_ok_and(|hash| hash == expected)
+    } else {
+        false
+    };
+    if !reusable {
+        transaction::copy_to(dir, name, 0o700, image)
+            .map_err(|error| format!("Cannot prepare the Windows update helper: {error}"))?;
+    }
+    windows_access::protected_file(&helper)?;
+    if ownership::hash(&helper)? != expected {
         return Err("The temporary helper does not match the running executable.".into());
     }
     let process = unsafe {
@@ -317,7 +334,8 @@ pub(super) fn handoff(image: &Path, dir: &Path, journal: &Journal, activate: boo
         .stdin(Stdio::from(process))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()?;
+        .spawn()
+        .map_err(|error| format!("Cannot launch the verified Windows update helper: {error}"))?;
     let setup = (|| {
         let info = Handoff {
             id: journal.id.clone(),
@@ -356,9 +374,11 @@ pub(super) fn helper(current: &Path, id: &str, profile: &Profile) -> Result<u8> 
     let dir = current
         .parent()
         .ok_or("The helper has no installation directory.")?;
-    if current.file_name().and_then(|name| name.to_str()) != Some(HELPER) {
-        return Err("The updater helper was invoked from an unexpected path.".into());
-    }
+    let activate = match current.file_name().and_then(|name| name.to_str()) {
+        Some(HELPER) => true,
+        Some(RECOVERY_HELPER) => false,
+        _ => return Err("The updater helper was invoked from an unexpected path.".into()),
+    };
     windows_access::check_installation_directory(dir)?;
     windows_access::protected_file(current)?;
     let image = dir.join(EXECUTABLE);
@@ -389,7 +409,10 @@ pub(super) fn helper(current: &Path, id: &str, profile: &Profile) -> Result<u8> 
     let _lock = transaction::installation_lock(dir)?;
     let journal = transaction::load_journal(&image, dir, profile)?;
     let handoff = read_handoff(dir, &journal)?.ok_or("The updater handoff record is missing.")?;
-    if journal.id != id || handoff.helper_pid != unsafe { GetCurrentProcessId() } {
+    if journal.id != id
+        || handoff.activate != activate
+        || handoff.helper_pid != unsafe { GetCurrentProcessId() }
+    {
         return Err("The helper no longer owns this update handoff.".into());
     }
 

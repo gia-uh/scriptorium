@@ -584,7 +584,7 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
         assert len(api.requests) == request_count
 
     if windows:
-        with exclusive_windows_file(inventory):
+        with windows_file_without_delete_share(inventory):
             unreadable_inventory()
     else:
         inventory.chmod(0)
@@ -849,7 +849,7 @@ def windows_acl_cases(target, scratch, paths, basename, key, api, assets, eviden
 
 
 @contextmanager
-def exclusive_windows_file(file):
+def windows_file_without_delete_share(file, *, share_reads=False):
     import ctypes
     from ctypes import wintypes
 
@@ -860,7 +860,7 @@ def exclusive_windows_file(file):
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel.CloseHandle.restype = wintypes.BOOL
-    handle = kernel.CreateFileW(str(file), 0x80000000, 0, None, 3, 0x80, None)
+    handle = kernel.CreateFileW(str(file), 0x80000000, int(share_reads), None, 3, 0x80, None)
     assert handle != ctypes.c_void_p(-1).value and handle is not None, ctypes.get_last_error()
     try:
         yield
@@ -877,7 +877,7 @@ def windows_handoff_cases(target, scratch, paths, basename, key, api, assets, ev
     occupied = binary.parent / ".scriptorium-update-helper.exe"
     occupied.write_bytes(b"occupied fixture")
     invoke(["icacls", occupied, "/setowner", f"*{windows_user_sid(root)}"], cwd=root)
-    with exclusive_windows_file(occupied):
+    with windows_file_without_delete_share(occupied):
         serve_release(api, assets, key, archive, target, NEW)
         invoke([binary, "self", "update"], cwd=root, env=env, expected=1, lines=lines)
         assert pair(binary) == original
@@ -918,7 +918,10 @@ def windows_handoff_cases(target, scratch, paths, basename, key, api, assets, ev
                 encoding="utf-8",
             )
             if rollback:
-                invoke([binary, "render", effects], cwd=root, env=env, expected=3, lines=lines)
+                previous = binary.with_name(".scriptorium-update-helper.exe")
+                with windows_file_without_delete_share(previous, share_reads=True):
+                    invoke([binary, "render", effects], cwd=root, env=env, expected=3, lines=lines)
+                    assert binary.with_name(".scriptorium-update-recovery.exe").is_file()
                 assert not (root / "ran.txt").exists()
             if ordinary_first:
                 first = with_handoff(binary, ["--version"], root, env)

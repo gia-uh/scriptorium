@@ -413,6 +413,7 @@ pub(super) fn clean(dir: &Path) -> Result<()> {
         OLD_RECEIPT,
         STAGED_IMAGE,
         super::windows::HELPER,
+        super::windows::RECOVERY_HELPER,
         super::windows::HANDOFF,
         JOURNAL,
     ];
