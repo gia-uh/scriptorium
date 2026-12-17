@@ -144,6 +144,9 @@ impl Coordinator {
             self.invalidate(now);
             self.recovering = true;
         }
+        // A disconnected watcher cannot report useful observations. Keeping it
+        // active would let each failed read postpone registration again.
+        self.watch = None;
         self.retry_watch = Some(now + Duration::from_secs(1));
         self.phase = "Rescanning";
         if self.error.as_deref() != Some(&message) {
