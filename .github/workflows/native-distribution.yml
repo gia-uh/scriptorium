@@ -159,7 +159,15 @@ jobs:
         if: matrix.version == '24.04'
         run: |
           sudo apt-get update && sudo apt-get install -y poppler-utils
-          bash crates/scriptorium/tests/dist-smoke.sh             "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz"
+          bash crates/scriptorium/tests/dist-smoke.sh \
+            "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" \
+            --migrate "$RUNNER_TEMP/native-public-smoke"
+      - uses: actions/upload-artifact@v4
+        if: matrix.version == '24.04'
+        with:
+          name: native-public-smoke
+          path: ${{ runner.temp }}/native-public-smoke/
+          retention-days: 7
 
   combined-installers:
     needs: archives

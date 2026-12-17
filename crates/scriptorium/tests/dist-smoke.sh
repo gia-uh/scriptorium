@@ -3,6 +3,11 @@
 set -euo pipefail
 
 archive=$(realpath "$1")
+evidence=${3:-}
+if test -n "$evidence"; then
+    mkdir -p "$evidence"
+    evidence=$(realpath "$evidence")
+fi
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 tar -xzf "$archive" -C "$out"
@@ -11,6 +16,8 @@ test -n "$binary"
 export PATH="$(dirname "$binary"):$PATH"
 test "$(command -v scriptorium)" = "$binary"
 scriptorium --version
+digest=$(sha256sum < "$binary")
+printf '%s\n' "${digest%% *}  scriptorium"
 oracle=62dd0e788cf2625c1c995dc0979b5f0cc644267e
 git archive "$oracle" examples | tar -xf - -C "$out"
 if test "${2:-}" = --migrate; then
@@ -24,6 +31,7 @@ if test "${2:-}" = --migrate; then
         cd "$out"
         source "$out/oracle/.venv/bin/activate"
         test "$(command -v scriptorium)" = "$legacy"
+        scriptorium --version
         scriptorium render migration.md --no-execute -o legacy.pdf
         export PATH="$(dirname "$binary"):$PATH"
         hash -r
@@ -72,4 +80,17 @@ test "$rc" -eq 2
 count=$(find . -name '*.pdf' | wc -l)
 test "$count" -eq 13
 find . -name '*.pdf' -print0 | sort -z | xargs -0 sha256sum
+if test -n "$evidence"; then
+    while IFS= read -r -d '' pdf; do
+        mkdir -p "$evidence/$(dirname "$pdf")"
+        cp "$pdf" "$evidence/$pdf"
+    done < <(find . -type f -name '*.pdf' -print0)
+    if test "${2:-}" = --migrate; then
+        (
+            cd "$out"
+            sha256sum migration.md legacy.pdf native.pdf
+        ) > "$evidence/migration.sha256"
+    fi
+    printf '%s\n' "${digest%% *}  scriptorium" > "$evidence/candidate.sha256"
+fi
 printf '%s PDFs\n' "$count"
