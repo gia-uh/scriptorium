@@ -60,8 +60,9 @@ while not Path({str(release)!r}).exists():
             require(any(session.request(path) == (200, red) for path in routes),
                     "current revision did not serve the captured image")
             require(str(original) not in preview["html"], "original path leaked in the preview")
-            expect(outer).to_have_attribute("data-revision", str(state["revision"]))
-            expect(image).to_have_attribute("src", re.compile(r"^data:image/svg\+xml"))
+            # The shell can retry a timed-out batch of authenticated assets.
+            expect(outer).to_have_attribute("data-revision", str(state["revision"]), timeout=30_000)
+            expect(image).to_have_attribute("src", re.compile(r"^data:image/svg\+xml"), timeout=30_000)
             require(image.evaluate("node => node.decode().then(() => node.naturalWidth === 60)"),
                     "Chromium did not decode the staged image")
             status, pdf = session.export(state)
