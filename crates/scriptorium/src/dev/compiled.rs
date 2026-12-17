@@ -298,14 +298,18 @@ impl Compiled {
         let mode = Options::default();
         let empty_markers = BTreeMap::new();
         let (mut web, recording) = if let Some(execution) = execution {
-            let mut captured = compile_recording_in_snapshot(
+            let captured = compile_recording_in_snapshot(
                 snapshot.input.clone(),
                 &mode,
                 execution,
                 Some(snapshot.original_base()),
                 Some(cancellation.clone()),
                 &empty_markers,
-            )?;
+            );
+            // A helper can remove a captured input. Prefer the mapped source
+            // diagnostic even when core already failed on a relative reference.
+            snapshot.validate_resources()?;
+            let mut captured = captured?;
             if execution == Execution::Frozen
                 && snapshot.stage_frozen_outputs(captured.1.missing_frozen_assets(), watch)?
             {
@@ -453,6 +457,7 @@ impl Compiled {
                 })
                 .collect()
         };
+        snapshot.validate_resources()?;
         let generated = Inventory::read(snapshot.working(), None)?;
         let print_inventory = Inventory::read(&snapshot.print_root(), None)?;
         Ok(Self {

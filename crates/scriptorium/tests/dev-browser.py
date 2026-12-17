@@ -12,6 +12,105 @@ Session = helpers["Session"]
 require = helpers["require"]
 phase = helpers["phase"]
 wait_for = helpers["wait_for"]
+refused = helpers["refused"]
+
+
+def check_staged_image(page, binary, root, absolute):
+    root = root.resolve()
+    project = root / "project"
+    shared = root / "shared"
+    runtime = root / "runtime"
+    for path in (project, shared, runtime):
+        path.mkdir(parents=True)
+    original = shared / "diagram.svg"
+    red = (b'<svg xmlns="http://www.w3.org/2000/svg" width="60" height="50">'
+           b'<rect width="60" height="50" fill="#ff0000"/></svg>')
+    original.write_bytes(red)
+    (shared / "sibling.svg").write_bytes(red)
+    source = project / "note.md"
+    (project / "scriptorium.yaml").write_text("files: [note.md]\n", encoding="utf-8")
+    reference = original.as_posix() if absolute else "../shared/diagram.svg"
+    manuscript = f"# Staged image\n\n![Diagram](<{reference}>)\n"
+    started = root / "started"
+    release = root / "release"
+    helper = f"""
+```python {{run echo=false}}
+from pathlib import Path
+from time import monotonic, sleep
+staged = Path("../shared/diagram.svg").resolve()
+assert not staged.with_name("sibling.svg").exists()
+Path({str(started)!r}).write_text(str(staged), encoding="utf-8")
+deadline = monotonic() + 30
+while not Path({str(release)!r}).exists():
+    assert monotonic() < deadline
+    sleep(0.02)
+```
+"""
+    source.write_text(manuscript + helper, encoding="utf-8")
+    with Session(binary, project, runtime, live=True, caller=root) as session:
+        def working_image():
+            return wait_for(
+                lambda: started.exists() and started.read_text(encoding="utf-8"),
+                "helper did not reach the working copy",
+            )
+
+        def check_current(state):
+            preview = session.preview(state, "Diagram")
+            routes = [f"/assets/{state['revision']}/{i}" for i in preview["assets"]]
+            require(any(session.request(path) == (200, red) for path in routes),
+                    "current revision did not serve the captured image")
+            require(str(original) not in preview["html"], "original path leaked in the preview")
+            expect(outer).to_have_attribute("data-revision", str(state["revision"]))
+            expect(image).to_have_attribute("src", re.compile(r"^data:image/svg\+xml"))
+            require(image.evaluate("node => node.decode().then(() => node.naturalWidth === 60)"),
+                    "Chromium did not decode the staged image")
+            status, pdf = session.export(state)
+            require(status == 200 and pdf.startswith(b"%PDF-"), "current export did not return a PDF")
+            return routes
+
+        outer = page.locator('iframe[title="Web preview"]')
+        image = page.frame_locator('iframe[title="Web preview"]').get_by_role("img", name="Diagram")
+        try:
+            require(Path(working_image()).read_bytes() == red, "wrong initial working bytes")
+            release.touch()
+            first = session.ready()
+            try:
+                page.goto(session.file.read_text(encoding="ascii"), wait_until="domcontentloaded")
+            except Error:
+                raise RuntimeError("Private preview navigation failed") from None
+            old_routes = check_current(first)
+            started.unlink()
+            release.unlink()
+            source.write_text(manuscript + helper + "\nSecond revision.\n", encoding="utf-8")
+            staged = Path(working_image())
+            require(staged.is_relative_to(runtime.resolve()) and staged.read_bytes() == red,
+                    "helper did not identify captured working bytes")
+            staged.unlink()
+            require(original.read_bytes() == red, "control original disappeared")
+            release.touch()
+            failed = wait_for(
+                lambda: (state if state["revision"] > first["revision"]
+                         and state["phase"] in ("Ready", "Build failed") else None)
+                if (state := session.state()) else None,
+                "replacement compilation did not settle",
+            )
+            require(failed["phase"] == "Build failed", "missing staged image published Ready")
+            require(not failed["exportable"] and failed["display"]["revision"] == first["revision"],
+                    "failed build replaced the old preview or allowed export")
+            require("note.md:3:" in failed["error"] and str(root) not in failed["error"],
+                    "missing staged image diagnostic lost its source or leaked a path")
+            expect(page.locator("#status")).to_contain_text(f"previous preview r{first['revision']}")
+            expect(page.locator("#export")).to_be_disabled()
+            require(image.evaluate("node => node.naturalWidth === 60"), "stale frame lost its image")
+            require(all(session.request(path)[0] == 404 for path in old_routes),
+                    "stale asset routes survived invalidation")
+            refused(session.export(first), 409)
+            refused(session.export(failed), 422)
+            source.write_text(manuscript + helper + "\nRecovered revision.\n", encoding="utf-8")
+            check_current(session.ready(failed["revision"]))
+            print(f"{'absolute' if absolute else 'relative'} staged image passed intact, failure and recovery")
+        finally:
+            release.touch()
 
 
 def check_page(page, session, project):
@@ -119,6 +218,12 @@ def main(binary, chromium):
             browser = pw.chromium.launch(executable_path=chromium, args=["--disable-dev-shm-usage"])
             try:
                 check_page(browser.new_page(viewport={"width": 900, "height": 700}), session, project)
+                for absolute in (True, False):
+                    page = browser.new_page()
+                    try:
+                        check_staged_image(page, binary, root / str(absolute), absolute)
+                    finally:
+                        page.close()
             finally:
                 browser.close()
 

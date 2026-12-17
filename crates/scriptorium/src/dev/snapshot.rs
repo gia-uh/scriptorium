@@ -8,7 +8,7 @@ use scriptorium_core::{Execution, Input, Options, Result, discover_preview_asset
 use serde_yaml::Value;
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Component, Path, PathBuf},
 };
@@ -72,7 +72,7 @@ pub(super) struct Snapshot {
     project: PathBuf,
     stylesheets: BTreeSet<PathBuf>,
     missing: BTreeSet<PathBuf>,
-    asset_grants: BTreeSet<PathBuf>,
+    asset_grants: BTreeMap<PathBuf, String>,
     theme_roots: BTreeSet<PathBuf>,
 }
 
@@ -432,7 +432,7 @@ impl Snapshot {
             project: project.to_owned(),
             stylesheets: BTreeSet::new(),
             missing: BTreeSet::new(),
-            asset_grants: BTreeSet::new(),
+            asset_grants: BTreeMap::new(),
             theme_roots: BTreeSet::new(),
         };
         if execution == Some(Execution::Frozen) {
@@ -550,7 +550,14 @@ impl Snapshot {
                     format!("{location}asset {:?}: {error}", asset.url).into()
                 }
             })?;
-            self.asset_grants.insert(staged);
+            let source = asset.origin.as_ref().map_or(&self.input.path, |origin| {
+                &self.input.sources[origin.occurrence].path
+            });
+            let source = self.resource_source(&self.original_path(source));
+            let location = asset.origin.as_ref().map_or(source.clone(), |origin| {
+                format!("{source}:{}", origin.first_line)
+            });
+            self.asset_grants.insert(staged, location);
         }
         Ok(())
     }
@@ -572,6 +579,30 @@ impl Snapshot {
                 Path::new("/").join(relative)
             },
         )
+    }
+
+    fn resource_source(&self, original: &Path) -> String {
+        normalized(original)
+            .strip_prefix(&self.project)
+            .ok()
+            .or_else(|| original.file_name().map(Path::new))
+            .map_or_else(|| "Document".into(), |path| path.display().to_string())
+    }
+
+    pub fn validate_resources(&self) -> Result<()> {
+        for (staged, source) in &self.asset_grants {
+            let grant = Grant::Root {
+                root: &self.working,
+                relative: staged.strip_prefix(&self.working)?,
+            };
+            grant.read(None).map_err(|error| {
+                format!(
+                    "{source}: required staged resource is unavailable ({})",
+                    error.kind()
+                )
+            })?;
+        }
+        Ok(())
     }
 
     fn direct_reference(&self, asset: &scriptorium_core::Asset) -> Result<bool> {
@@ -650,7 +681,8 @@ impl Snapshot {
 
     fn stage_stylesheet(&mut self, original: &Path, watch: &Watch) -> Result<PathBuf> {
         let staged = self.stage_file(original, watch)?;
-        self.asset_grants.insert(staged.clone());
+        let source = self.resource_source(original);
+        self.asset_grants.insert(staged.clone(), source.clone());
         if !self.stylesheets.insert(normalized(original)) {
             return Ok(staged);
         }
@@ -674,7 +706,7 @@ impl Snapshot {
                     self.stage_stylesheet(&path, watch)?;
                 } else {
                     let staged = self.stage_file(&path, watch)?;
-                    self.asset_grants.insert(staged);
+                    self.asset_grants.insert(staged, source.clone());
                 }
             } else if !reference.starts_with('#') && !reference.starts_with("data:") {
                 self.notices.push(format!(
@@ -772,12 +804,12 @@ impl Snapshot {
 
     pub fn asset_allowed(&self, staged: &Path) -> bool {
         staged.starts_with(&self.input.asset_base)
-            || self.asset_grants.contains(staged)
+            || self.asset_grants.contains_key(staged)
             || self.theme_roots.iter().any(|root| staged.starts_with(root))
     }
 
     pub fn asset_explicit(&self, staged: &Path) -> bool {
-        self.asset_grants.contains(staged)
+        self.asset_grants.contains_key(staged)
             || self.theme_roots.iter().any(|root| staged.starts_with(root))
     }
 
