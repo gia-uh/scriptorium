@@ -85,7 +85,8 @@ def check(directory: Path, target: str) -> None:
             prefix = [
                 "/usr/bin/sandbox-exec", "-p",
                 '(version 1)(allow default)(deny network*)'
-                '(deny file-read* (subpath "/opt/homebrew") (subpath "/Applications")'
+                '(deny process-exec file-map-executable'
+                ' (subpath "/opt/homebrew") (subpath "/Applications")'
                 ' (subpath "/Library/Developer"))',
             ]
         rule = f"Scriptorium offline test {uuid.uuid4()}"
@@ -148,11 +149,13 @@ def check(directory: Path, target: str) -> None:
             )
             unavailable = call("render", "execution.md")
             assert unavailable.returncode != 0, unavailable
-            assert "interpreter" in unavailable.stderr and "python" in unavailable.stderr, unavailable
-            assert "execution.md" in unavailable.stderr, unavailable
+            assert "python" in unavailable.stderr, unavailable
+            assert "execution.md:3" in unavailable.stderr, unavailable
+            assert any(word in unavailable.stderr.lower() for word in
+                       ("not found", "no such file", "cannot find")), unavailable
             run("render", "execution.md", "--no-execute")
             frozen = call("render", "execution.md", "--frozen")
-            assert frozen.returncode == 0 and "frozen" in frozen.stderr.lower(), frozen
+            assert frozen.returncode == 0 and "python block not run yet" in frozen.stderr, frozen
             assert not (root / ".scriptorium/freeze.json").exists()
             with binary.open("rb") as stream:
                 print(f"{target} executable SHA256 {hashlib.file_digest(stream, 'sha256').hexdigest()}")

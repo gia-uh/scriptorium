@@ -133,8 +133,9 @@ pub(super) fn dispatch(
     }
     #[cfg(unix)]
     if exists(&dir.join(JOURNAL))? {
-        let journal = load_journal(image, dir, profile)?;
-        let status = match recover(image, dir, &journal) {
+        let recovery =
+            load_journal(image, dir, profile).and_then(|journal| recover(image, dir, &journal));
+        let status = match recovery {
             Ok(status) => status,
             Err(error) => {
                 eprintln!(
@@ -262,7 +263,7 @@ pub(super) fn installation_lock(dir: &Path) -> Result<File> {
     Ok(lock)
 }
 
-fn installed_receipt(image: &Path, dir: &Path) -> Result<Receipt> {
+pub(super) fn installed_receipt(image: &Path, dir: &Path) -> Result<Receipt> {
     if image.file_name().and_then(|name| name.to_str()) != Some(EXECUTABLE) {
         return Err(
             "Unknown installation. Replace it manually with an independently verified archive."
@@ -414,21 +415,26 @@ pub(super) fn clean(dir: &Path) -> Result<()> {
     ];
     #[cfg(unix)]
     let names = [OLD_IMAGE, OLD_RECEIPT, STAGED_IMAGE, JOURNAL];
+    let mut removable = Vec::new();
     for name in names {
-        if name == JOURNAL {
-            super::checkpoint("after-backup-cleanup");
-        }
         let path = dir.join(name);
         if exists(&path)? {
             protected_file(&path)?;
-            fs::remove_file(path)?;
-            #[cfg(unix)]
-            sync_directory(dir)?;
+            removable.push((name, path));
         }
+    }
+    for (name, path) in removable {
+        if name == JOURNAL {
+            super::checkpoint("after-backup-cleanup");
+        }
+        fs::remove_file(path)?;
+        #[cfg(unix)]
+        sync_directory(dir)?;
     }
     Ok(())
 }
 
+#[cfg(unix)]
 fn recover(image: &Path, dir: &Path, journal: &Journal) -> Result<u8> {
     let status = recover_pair(image, dir, journal)?;
     clean(dir)?;
@@ -617,7 +623,11 @@ fn upgrade(image: &Path, dir: &Path, profile: &Profile, old: Receipt) -> Result<
     #[cfg(unix)]
     {
         let version = journal.new.version.clone();
-        activate(image, dir, &dir.join(STAGED_IMAGE), journal)?;
+        if let Err(error) = activate(image, dir, &dir.join(STAGED_IMAGE), journal) {
+            let journal = load_journal(image, dir, profile)?;
+            recover(image, dir, &journal)?;
+            return Err(error);
+        }
         clean(dir)?;
         println!("Updated Scriptorium to {version}.");
         Ok(0)
@@ -656,26 +666,39 @@ pub(super) fn activate(
     Ok(())
 }
 
-pub(super) fn load_journal(image: &Path, dir: &Path, profile: &Profile) -> Result<Journal> {
+fn bound_journal_bytes(image: &Path, dir: &Path, profile: &Profile) -> Result<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct Identity {
+        binding: Binding,
+    }
     let path = dir.join(JOURNAL);
     protected_file(&path)?;
-    let journal: Journal = serde_json::from_slice(&ownership::read_limited(&path, 64 * 1024)?)
-        .map_err(|_| "Pending update state has no valid binding. Recover with the matching build or reinstall.")?;
-    if journal.binding != Binding::new(image, profile)
-        || journal.id.len() != 32
+    let bytes = ownership::read_limited(&path, 64 * 1024)?;
+    let identity: Identity = serde_json::from_slice(&bytes).map_err(|_| {
+        "Pending update state has no valid binding. Recover with the matching build or reinstall."
+    })?;
+    if identity.binding != Binding::new(image, profile) {
+        return Err("Pending update state belongs to another trusted build. Recover with the matching build or reinstall.".into());
+    }
+    Ok(bytes)
+}
+
+pub(super) fn load_journal(image: &Path, dir: &Path, profile: &Profile) -> Result<Journal> {
+    let journal: Journal = serde_json::from_slice(&bound_journal_bytes(image, dir, profile)?)?;
+    if journal.id.len() != 32
         || !journal
             .id
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
-        return Err("Pending update state belongs to another transaction or trusted build. Recover with the matching build or reinstall.".into());
+        return Err("The pending update has an invalid transaction identifier.".into());
     }
     Ok(journal)
 }
 
 fn validate_pending_binding(image: &Path, dir: &Path, profile: &Profile) -> Result<()> {
     if exists(&dir.join(JOURNAL))? {
-        load_journal(image, dir, profile)?;
+        bound_journal_bytes(image, dir, profile)?;
     }
     #[cfg(windows)]
     super::windows::check_outcome(image, dir, profile)?;

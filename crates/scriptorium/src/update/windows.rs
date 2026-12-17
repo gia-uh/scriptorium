@@ -119,15 +119,16 @@ pub(super) fn check_outcome(image: &Path, dir: &Path, profile: &Profile) -> Resu
 }
 
 pub(super) fn handoff_active(image: &Path, dir: &Path, profile: &Profile) -> Result<bool> {
-    if !transaction::exists(&dir.join(transaction::JOURNAL))? {
+    let path = dir.join(HANDOFF);
+    if !transaction::exists(&path)? {
         return Ok(false);
     }
-    let journal = transaction::load_journal(image, dir, profile)?;
-    read_handoff(dir, &journal)?
-        .as_ref()
-        .map(live)
-        .transpose()
-        .map(Option::unwrap_or_default)
+    windows_access::protected_file(&path)?;
+    let handoff: Handoff = serde_json::from_slice(&ownership::read_limited(&path, 64 * 1024)?)?;
+    if handoff.binding != Binding::new(image, profile) {
+        return Err("The pending handoff belongs to another trusted build.".into());
+    }
+    live(&handoff)
 }
 
 fn read_outcome(image: &Path, dir: &Path, profile: &Profile) -> Result<Outcome> {
@@ -210,7 +211,15 @@ pub(super) fn resume(
     update: bool,
 ) -> Result<Option<u8>> {
     if transaction::exists(&dir.join(transaction::JOURNAL))? {
-        let journal = transaction::load_journal(image, dir, profile)?;
+        let journal = match transaction::load_journal(image, dir, profile) {
+            Ok(journal) => journal,
+            Err(error) => {
+                eprintln!(
+                    "Cannot recover the installation: {error} Reinstall using an independently verified archive."
+                );
+                return Ok(Some(1));
+            }
+        };
         if let Some(handoff) = read_handoff(dir, &journal)?
             && live(&handoff)?
         {
@@ -260,6 +269,7 @@ pub(super) fn resume(
         windows_access::protected_file(&helper)?;
         fs::remove_file(helper)?;
     }
+    transaction::installed_receipt(image, dir)?;
     let mut outcome = read_outcome(image, dir, profile)?;
     if update {
         eprintln!("{}", outcome.diagnostic);

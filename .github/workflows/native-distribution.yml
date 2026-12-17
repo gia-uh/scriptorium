@@ -50,6 +50,7 @@ jobs:
           rustc -Vv
           python -m platform
       - name: Build archives and generate installer templates
+        id: distribution-build
         shell: bash
         run: |
           set -euo pipefail
@@ -80,12 +81,21 @@ jobs:
         if: always()
         with:
           name: dist-${{ matrix.target }}
-          path: target/distrib/
+          path: |
+            target/distrib/*.tar.gz
+            target/distrib/*.zip
+            target/distrib/*.sha256
+            target/distrib/*-dist-manifest.json
+            target/distrib/*installer.*
+            target/distrib/scriptorium.rb
           retention-days: 7
 
       - name: Install the staged-test signature dependency
+        id: staging-dependencies
+        if: always() && steps.distribution-build.outcome == 'success'
         run: python -m pip install cryptography==46.0.5
       - name: Exercise signed staging through the generated installers
+        if: always() && steps.staging-dependencies.outcome == 'success'
         shell: bash
         run: python crates/scriptorium/tests/dist-update.py "$DIST_TOOL" "$TARGET" "$RUNNER_TEMP/staging-evidence"
       - uses: actions/upload-artifact@v4

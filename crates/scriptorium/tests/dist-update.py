@@ -4,6 +4,7 @@ from base64 import b64encode
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -18,6 +19,7 @@ import tempfile
 from threading import Thread
 import time
 import zipfile
+import warnings
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -129,6 +131,41 @@ def stage_checkout(repo):
             file.write_bytes(snapshot)
 
 
+def malformed_archive(target, member, executable, fault):
+    if fault == "format":
+        return b"not an executable archive"
+    payload = executable if fault != "executable-digest" else bytes([executable[0] ^ 1]) + executable[1:]
+    destination = io.BytesIO()
+    if target.endswith("-msvc"):
+        with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as output:
+            output.writestr(member, payload)
+            if fault == "traversal":
+                output.writestr("../escape", b"unsafe path")
+            elif fault == "link":
+                entry = zipfile.ZipInfo("archive-link")
+                entry.create_system = 3
+                entry.external_attr = 0o120777 << 16
+                output.writestr(entry, member)
+            elif fault == "duplicate":
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    output.writestr(member, payload)
+    else:
+        with tarfile.open(fileobj=destination, mode="w:gz") as output:
+            entry = tarfile.TarInfo(member)
+            entry.size = len(payload)
+            output.addfile(entry, io.BytesIO(payload))
+            if fault in ("traversal", "duplicate"):
+                entry.name = "../escape" if fault == "traversal" else member
+                output.addfile(entry, io.BytesIO(payload))
+            elif fault == "link":
+                link = tarfile.TarInfo("archive-link")
+                link.type = tarfile.SYMTYPE
+                link.linkname = member
+                output.addfile(link)
+    return destination.getvalue()
+
+
 def native_floor(target):
     if target.endswith("-linux-gnu"):
         assert platform.machine() == "x86_64"
@@ -217,6 +254,8 @@ def build(dist, repo, target, evidence, key, api, assets):
                     )
                 (distrib / f"{target}-dist-manifest.json").unlink()
             shutil.copyfile(distrib / basename, artifact_root / basename)
+            checksum_name = basename + ".sha256"
+            shutil.copyfile(distrib / checksum_name, artifact_root / checksum_name)
             if label == version:
                 for name in ("scriptorium-cli-installer.sh", "scriptorium-cli-installer.ps1", "scriptorium.rb"):
                     destination = artifact_root / name
@@ -386,12 +425,23 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     ):
         failed(edit=edit)
     failed(signature=False)
+    failed(route=lambda: api.serve(
+        f"/repos/{REPO}/releases/assets/2",
+        Ed25519PrivateKey.generate().sign(api.routes[f"/repos/{REPO}/releases/assets/1"][1]),
+    ))
     failed(edit=lambda manifest: manifest.update(expires="2000-01-01T00:00:00Z"))
     failed(edit=lambda manifest: manifest.update(tag="v1.0.2"))
     failed(edit=lambda manifest: manifest.update(targets=[]))
     failed(edit=lambda manifest: manifest["targets"][0].update(min_os="999.0"))
     failed(overwrite=b"wrong")
     failed(overwrite=b"wrong", edit=lambda manifest: manifest["targets"][0].update(bytes=5))
+    member, executable = archive_member(archive, target)
+    for fault in ("format", "traversal", "link", "duplicate", "executable-digest"):
+        variant = malformed_archive(target, member, executable, fault)
+        failed(overwrite=variant, edit=lambda manifest: manifest["targets"][0].update(
+            bytes=len(variant), sha256=digest(variant)
+        ))
+        assert not (root / "escape").exists(), fault
     manifest_route = f"/repos/{REPO}/releases/assets/1"
     signature_route = f"/repos/{REPO}/releases/assets/2"
     archive_route = f"/repos/{REPO}/releases/assets/3"
@@ -474,8 +524,51 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     serve_release(api, assets, key, paths[OLD] / basename, target, OLD)
     call("self", "update", expected=1)
     assert pair(binary) == installed
+    installer_cases(target, scratch, paths, basename, assets, evidence)
     (evidence / "commands.json").write_text(json.dumps(receipts, indent=2), encoding="utf-8")
     (evidence / "api-requests.json").write_text(json.dumps(api.requests, indent=2), encoding="utf-8")
+
+
+def installer_cases(target, scratch, paths, basename, assets, evidence):
+    lines = Transcript(evidence / "installer-transitions.jsonl")
+    windows = target.endswith("-msvc")
+    root = scratch / "reinstall"
+    binary, env = install(target, paths, basename, assets, NEW, root)
+    new_pair = pair(binary)
+    if windows:
+        args = ["pwsh", "-NoProfile", "-File", paths[OLD] / "scriptorium-cli-installer.ps1"]
+    else:
+        args = ["sh", paths[OLD] / "scriptorium-cli-installer.sh"]
+    old_data = (paths[OLD] / basename).read_bytes()
+    route = f"/install/{OLD}/{basename}"
+    assets.serve(route, old_data)
+    invoke(args, cwd=root, env=env, expected=1, lines=lines)
+    assert pair(binary) == new_pair
+
+    shutil.rmtree(binary.parent)
+    assets.serve(route, old_data[:64], **{"Content-Length": str(len(old_data))})
+    invoke(args, cwd=root, env=env, expected=1, lines=lines)
+    assert not binary.exists() and not binary.with_name(RECEIPT).exists()
+    assets.serve(route, old_data)
+
+    # A manually unpacked executable at the destination is also protected.
+    binary.parent.mkdir(exist_ok=True)
+    _, old_image = archive_member(paths[OLD] / basename, target)
+    binary.write_bytes(old_image)
+    binary.chmod(0o700)
+    before = digest(binary.read_bytes())
+    invoke(args, cwd=root, env=env, expected=1, lines=lines)
+    assert not binary.with_name(RECEIPT).exists()
+    assert digest(binary.read_bytes()) == before
+
+    # An explicit removal followed by a verified reinstall resets the floor.
+    shutil.rmtree(binary.parent)
+    invoke(args, cwd=root, env=env, lines=lines)
+    installed = pair(binary)
+    assert installed[0] == digest(old_image)
+    assert json.loads(installed[1])["version"] == OLD
+    shutil.rmtree(binary.parent)
+    assert not binary.exists()
 
 
 def arrive(marker, child, seconds=45):
@@ -824,14 +917,29 @@ def main():
         scratch = Path(work).resolve()
         os.chmod(scratch, 0o700)
         paths, basename = build(dist, repo, target, evidence, key, api, assets)
-        run_cases(target, scratch, paths, basename, key, api, assets, evidence)
-        crash_cases(target, scratch, paths, basename, key, api, assets, evidence)
-        binding_cases(target, scratch, paths, basename, key, api, assets, evidence)
+        groups = [run_cases, crash_cases, binding_cases]
+        if target.endswith("-msvc"):
+            groups.extend([windows_handoff_cases, windows_acl_cases])
+        def record(group, *args):
+            try:
+                group(*args)
+            except Exception:
+                import traceback
+                result = {"group": group.__name__, "status": 1, "traceback": traceback.format_exc()}
+                failures.append(group.__name__)
+                print(result["traceback"], file=sys.stderr)
+            else:
+                result = {"group": group.__name__, "status": 0}
+            results.append(result)
+
+        failures = []
+        results = Transcript(evidence / "group-results.jsonl")
+        for group in groups:
+            record(group, target, scratch, paths, basename, key, api, assets, evidence)
         if target.endswith("-darwin"):
-            brew_case(paths, basename, assets, scratch, evidence)
-        elif target.endswith("-msvc"):
-            windows_handoff_cases(target, scratch, paths, basename, key, api, assets, evidence)
-            windows_acl_cases(target, scratch, paths, basename, key, api, assets, evidence)
+            record(brew_case, paths, basename, assets, scratch, evidence)
+        if failures:
+            raise RuntimeError(f"Staged acceptance failed: {', '.join(failures)}")
 
 
 
