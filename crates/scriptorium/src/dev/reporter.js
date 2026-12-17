@@ -9,13 +9,23 @@
     let pending = false;
     let ready = false;
 
+    function transparent(block, opacity) {
+        if (!block) return false;
+        if (!opacity.has(block)) {
+            opacity.set(block, Number(getComputedStyle(block).opacity) === 0
+                || transparent(block.parentElement, opacity));
+        }
+        return opacity.get(block);
+    }
+
     function visibleBlocks() {
+        const opacity = new Map();
         const intersecting = new Map();
         for (const block of blocks) {
             const rect = block.getBoundingClientRect();
             if (rect.height > 0 && rect.width > 0 && rect.bottom > 0 && rect.top < innerHeight
                 && rect.right > 0 && rect.left < innerWidth
-                && getComputedStyle(block).visibility === "visible") {
+                && getComputedStyle(block).visibility === "visible" && !transparent(block, opacity)) {
                 intersecting.set(block, rect);
             }
         }

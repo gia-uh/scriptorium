@@ -226,6 +226,10 @@ def coverage_recovery(binary, root, runtime):
     )
     chapter = project / "chapter.md"
     chapter.write_text("# Observation\n\nRetained PDF marker.\n", encoding="utf-8")
+    (project / "shape.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+        '<rect width="10" height="10" fill="red"/></svg>', encoding="utf-8",
+    )
     parked = root / "parked"
     blocker = root / "blocker"
     blocker.write_text("A regular file cannot be watched as a directory.", encoding="utf-8")
@@ -237,11 +241,15 @@ def coverage_recovery(binary, root, runtime):
         # Give the first explicit render enough work for the second edition to
         # stay queued while the watched directory is replaced.
         chapter.write_text(
-            "# Slow revision\n\n" + "\\newpage\n\n".join(
+            "# Slow revision\n\n![Shape](shape.svg)\n\n" + "\\newpage\n\n".join(
                 f"Pagination marker {index}.\n\n" for index in range(250)
             ), encoding="utf-8",
         )
         active = session.ready(first["revision"])
+        preview = session.preview(active, "Shape")
+        old_assets = [f"/assets/{active['revision']}/{i}" for i in preview["assets"]]
+        require(old_assets and all(session.request(path)[0] == 200 for path in old_assets),
+                "coverage fixture did not establish the active asset map")
         with ThreadPoolExecutor(max_workers=2) as pool:
             rendering = pool.submit(session.export, active)
             wait_for(lambda: session.state()["rendering"] == {
@@ -256,6 +264,8 @@ def coverage_recovery(binary, root, runtime):
             require(not stale["exportable"] and stale["error"]
                     and stale["previousBook"] == {"revision": first["revision"], "edition": "pdf"},
                     "coverage loss did not retain the labeled previous PDF")
+            require(all(session.request(path) == (404, b"Asset unavailable") for path in old_assets),
+                    "coverage loss left the old asset map accessible")
             retained = first["display"]["units"][0]["id"]
             require(session.request(f"/book/{first['revision']}/pdf/{retained}") == (200, previous_pdf),
                     "coverage loss did not serve the original bytes under the previous label")
@@ -379,16 +389,25 @@ def main(binary):
             require(denied_status == 404 and b'fill="green"' not in denied_body
                     and all(b'fill="green"' not in body for _, body in payloads),
                     "asset IDs granted a sibling")
+            old_assets = [f"/assets/{with_assets['revision']}/{i}" for i in preview["assets"]]
             link.unlink()
             link.symlink_to("../approved.svg")
             require(session.export(with_assets)[0] == 409, "retarget left the old export usable")
             denied = wait_for(lambda: (state := session.state())["phase"] == "Build failed" and state,
                               "link escape was not denied")
             require(not denied["exportable"], "a failed grant remained exportable")
+            require(all(session.request(path) == (404, b"Asset unavailable") for path in old_assets),
+                    "retarget left the previous asset map accessible")
             link.unlink()
             link.symlink_to("internal.svg")
             recovered = session.ready(denied["revision"])
-            session.preview(recovered, "Internal")
+            recovered_preview = session.preview(recovered, "Internal")
+            require(any(status == 200 and b'fill="blue"' in body
+                        for status, body in (session.request(f"/assets/{recovered['revision']}/{i}")
+                                             for i in recovered_preview["assets"])),
+                    "recovery did not serve the validated internal asset")
+            require(all(session.request(path) == (404, b"Asset unavailable") for path in old_assets),
+                    "recovery re-enabled a revoked asset map")
             require(not (project / "book.pdf").exists(), "dev wrote a configured destination")
             # This trusted direct reference is a separate exact grant.
             chapter.write_text("# Native preview\n\n![Sibling](../unlisted.svg)\n", encoding="utf-8")

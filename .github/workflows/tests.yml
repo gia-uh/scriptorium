@@ -105,3 +105,8 @@ jobs:
       - run: cargo test --locked -p scriptorium
       - run: python -m pip install pypdf==6.15.0
       - run: python crates/scriptorium/tests/native-dev.py ${{ matrix.binary }}
+      - if: runner.os == 'Linux'
+        run: |
+          python -m pip install playwright==1.64.0
+          python -m playwright install --with-deps chromium
+          python -B crates/scriptorium/tests/dev-browser.py ${{ matrix.binary }}

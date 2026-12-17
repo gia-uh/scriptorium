@@ -156,6 +156,15 @@
             const current = state?.display;
             const selected = current?.units.find(item => item.id === unit.value);
             const selectedView = view.value;
+            if (selectedView === "web" && current?.revision !== state?.revision) {
+                if (previewRequest) {
+                    ++generation;
+                    previewRequest.abort();
+                    previewRequest = undefined;
+                    shownKey = undefined;
+                }
+                return;
+            }
             const key = JSON.stringify([
                 current?.revision, selected?.id, selectedView,
                 selectedView === "web" ? undefined : edition.value,
