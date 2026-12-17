@@ -37,11 +37,14 @@ def wait_for(check, message, seconds=30):
 
 
 class Session:
-    def __init__(self, binary, project, runtime):
+    def __init__(self, binary, project, runtime, *, live=False):
         env = os.environ.copy()
         env.update(TMP=str(runtime), TEMP=str(runtime), TMPDIR=str(runtime))
+        argv = [str(binary), "dev"]
+        if not live:
+            argv.append("--no-execute")
         self.process = subprocess.Popen(
-            [str(binary), "dev", "--no-execute"],
+            argv,
             cwd=project, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         )
@@ -249,6 +252,25 @@ def main(binary):
             recovered = session.ready(denied["revision"])
             session.preview(recovered, "Internal")
             require(not (project / "book.pdf").exists(), "dev wrote a configured destination")
+        chapter.write_text(
+            "# Live execution\n\n```python {run echo=false}\n"
+            "from pathlib import Path\n"
+            "print(Path('helper-input.txt').read_text(encoding='utf-8'))\n```\n",
+            encoding="utf-8",
+        )
+        helper_input = project / "helper-input.txt"
+        helper_input.write_text("Captured native helper.", encoding="utf-8")
+        with Session(binary, project, runtime, live=True) as session:
+            first = session.ready()
+            require(first["live"], "live execution was not enabled")
+            session.preview(first, "Captured native helper.")
+            helper_input.write_text("Updated native helper.", encoding="utf-8")
+            edited = session.ready(first["revision"])
+            session.preview(edited, "Updated native helper.")
+            status, pdf = session.export(edited)
+            require(status == 200 and "Updated native helper." in text(pdf)
+                    and "Captured native helper." not in text(pdf), "live export used stale helper input")
+            require(not (project / ".scriptorium").exists(), "live dev wrote a project cache")
     print("Native dev launch, access denial, edit, stale export, clean comparison, recovery and shutdown passed")
 
 

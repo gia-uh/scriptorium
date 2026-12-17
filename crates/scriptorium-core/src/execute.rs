@@ -85,6 +85,7 @@ fn executable_digest(path: &Path) -> io::Result<[u8; 32]> {
     Ok(digest.finalize().into())
 }
 
+#[cfg(not(windows))]
 fn is_executable(path: &Path) -> bool {
     let Ok(meta) = path.metadata() else {
         return false;
@@ -436,18 +437,57 @@ impl Session {
         })
     }
 
+    #[cfg(windows)]
+    fn windows_interpreter(&self, command: &[String]) -> Option<PathBuf> {
+        let find = |name: &Path| {
+            let path = if name.extension().is_none() {
+                name.with_extension("exe")
+            } else {
+                name.to_owned()
+            };
+            // Store app execution aliases are empty reparse files. They
+            // cannot identify the interpreter that will run in this revision.
+            let executable = |path: &Path| {
+                path.metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.len() != 0)
+            };
+            if name.is_absolute() || name.components().count() > 1 {
+                let path = self.cwd.join(path);
+                return executable(&path).then_some(path);
+            }
+            let paths = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&paths)
+                .map(|dir| self.cwd.join(dir).join(&path))
+                .find(|path| executable(path))
+        };
+
+        find(Path::new(&command[0])).or_else(|| {
+            // A standard Windows Python installation can expose python.exe
+            // without a python3.exe alias. Keep the legacy command tokens
+            // for the program driver and the frozen cache key.
+            (command == ["python3", "-"])
+                .then(|| find(Path::new("python")))
+                .flatten()
+        })
+    }
+
     fn interpreter(&self, language: &str) -> Result<Option<InterpreterInput>> {
         let Some(command) = self.cmd.get(language) else {
             return Ok(None);
         };
-        let bin = Path::new(&command[0]);
-        let lookup = if bin.is_absolute() || bin.components().count() > 1 {
-            Some(self.cwd.join(bin))
-        } else {
-            let paths = std::env::var_os("PATH").unwrap_or_default();
-            std::env::split_paths(&paths)
-                .map(|path| self.cwd.join(path).join(bin))
-                .find(|path| is_executable(path))
+        #[cfg(windows)]
+        let lookup = self.windows_interpreter(command);
+        #[cfg(not(windows))]
+        let lookup = {
+            let bin = Path::new(&command[0]);
+            if bin.is_absolute() || bin.components().count() > 1 {
+                Some(self.cwd.join(bin))
+            } else {
+                let paths = std::env::var_os("PATH").unwrap_or_default();
+                std::env::split_paths(&paths)
+                    .map(|path| self.cwd.join(path).join(bin))
+                    .find(|path| is_executable(path))
+            }
         };
         let Some(lookup) = lookup else {
             return Ok(None);
@@ -837,6 +877,13 @@ fn subprocess(
         }
         files[0].1.write_all(program.as_bytes())?;
         files[0].1.rewind()?;
+        #[cfg(windows)]
+        let executable = session
+            .windows_interpreter(cmd)
+            .ok_or_else(|| format!("interpreter {:?} not found", cmd[0]))?;
+        #[cfg(windows)]
+        let mut command = Command::new(executable);
+        #[cfg(not(windows))]
         let mut command = Command::new(&cmd[0]);
         command
             .args(&cmd[1..])

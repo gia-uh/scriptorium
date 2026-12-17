@@ -1,2 +1,4 @@
 # The browser CSP hashes the exact bytes embedded by the CLI.
 crates/scriptorium/src/dev/*.js text eol=lf
+# The frozen execution key includes the exact embedded driver bytes.
+crates/scriptorium-core/src/cell_driver.py text eol=lf

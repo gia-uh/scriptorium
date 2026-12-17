@@ -334,12 +334,12 @@ print(Path("ambient.txt").read_text())
     let html = print.print_html().unwrap();
     assert!(html.contains("Recorded result"));
     assert!(!html.contains("Changed result"));
-    assert_eq!(fs::read_to_string(&count).unwrap(), "ran\n");
+    assert!(fs::read_to_string(&count).unwrap().lines().eq(["ran"]));
     assert!(!directory.path().join(".scriptorium").exists());
 
     let mut changed = input;
     changed.markdown = changed.markdown.replace("ambient.txt", "different.txt");
     let rejected = compile_replaying_execution(changed, &Options::default(), &recording, &marks);
     assert!(rejected.unwrap_err().to_string().contains("differs"));
-    assert_eq!(fs::read_to_string(&count).unwrap(), "ran\n");
+    assert!(fs::read_to_string(&count).unwrap().lines().eq(["ran"]));
 }
