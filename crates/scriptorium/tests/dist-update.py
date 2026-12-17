@@ -742,11 +742,13 @@ def kill_at(binary, argv, cwd, env, checkpoint):
                     helperWasTerminated=pid != child.pid, stdout=stdout, stderr=stderr)
 
 
-def with_handoff(binary, args, cwd, env):
+def with_handoff(binary, args, cwd, env, *, statuses=None):
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         process = subprocess.run([str(binary), *args], cwd=cwd, env=env, text=True,
                                  capture_output=True, timeout=35)
+        if statuses is not None:
+            statuses.append(process.returncode)
         if process.returncode != 3:
             return process
         time.sleep(0.1)
@@ -1044,77 +1046,121 @@ def crash_cases(target, scratch, paths, basename, key, api, assets, evidence):
     windows = target.endswith("-msvc")
     archive = paths[NEW] / basename
     new_digest = digest(archive_member(archive, target)[1])
-    cases = {
-        "before-journal": False,
-        "after-journal": False,
-        "before-image": False,
-        "after-image": False,
-        "before-receipt": False,
-        "after-receipt": False,
-        "before-commit": False,
-        "after-commit": True,
-        "before-cleanup": True,
-        "after-backup-cleanup": True,
-    }
+    def sides(*transitions):
+        return [f"{side}-{transition}" for transition in transitions for side in ("before", "after")]
+
+    # The phase names describe what the fixture must do before the crash.
+    cases = [
+        (checkpoint, "activate", False)
+        for checkpoint in sides("copy-old-image", "copy-old-receipt", "copy-staged-image",
+                                "journal", "image", "receipt") + ["before-commit"]
+    ]
+    cases.append(("after-commit", "activate", True))
     if windows:
-        cases.update({"before-helper": False, "after-helper-ready": True,
-                      "before-outcome": True, "after-outcome": True})
+        cases.extend((checkpoint, "activate", False) for checkpoint in
+                     sides("copy-helper") + ["before-helper"])
+        cases.extend((checkpoint, "activate", True) for checkpoint in
+                     ["after-helper-ready", *sides("outcome")])
+    cases.extend((checkpoint, "rollback", False) for checkpoint in
+                 sides("rollback-image", "rollback-receipt"))
+    if windows:
+        cases.extend((checkpoint, "rollback", False) for checkpoint in
+                     sides("copy-recovery-helper", "outcome"))
+
+    cleanup = ["remove-old-image", "remove-old-receipt", "remove-staged-image"]
+    if windows:
+        cleanup.extend(["remove-helper", "remove-handoff"])
+    cleanup.append("remove-journal")
+    cases.extend((checkpoint, "committed-cleanup", True) for checkpoint in sides(*cleanup))
+    if windows:
+        cleanup.insert(cleanup.index("remove-handoff"), "remove-recovery-helper")
+    cases.extend((checkpoint, "rollback-cleanup", False) for checkpoint in sides(*cleanup))
+
+    transaction_files = {
+        "old-image": ".scriptorium-update-old",
+        "old-receipt": ".scriptorium-update-old.json",
+        "staged-image": ".scriptorium-update-new.exe" if windows else ".scriptorium-update-new",
+        "helper": ".scriptorium-update-helper.exe",
+        "recovery-helper": ".scriptorium-update-recovery.exe",
+        "handoff": ".scriptorium-update-handoff.json",
+        "journal": ".scriptorium-update.json",
+    }
+    journal = transaction_files["journal"]
     records = Transcript(evidence / "crash-receipts.jsonl")
-    for checkpoint, committed in cases.items():
-        binary, env = install(target, paths, basename, assets, OLD, scratch / checkpoint)
+    for checkpoint, phase, committed in cases:
+        binary, env = install(target, paths, basename, assets, OLD, scratch / f"{phase}-{checkpoint}")
         root = binary.parent.parent
         original = pair(binary)
+        expected_receipt = json.loads(original[1])
+        if committed:
+            expected_receipt.update(version=NEW, sha256=new_digest)
         serve_release(api, assets, key, archive, target, NEW)
-        if windows and checkpoint in ("before-cleanup", "after-backup-cleanup"):
-            invoke([binary, "self", "update"], cwd=root, env=env, expected=3)
-            deadline = time.monotonic() + 35
-            while not (binary.parent / ".scriptorium-update-result.json").exists():
-                assert time.monotonic() < deadline, "The helper did not persist its result."
-                time.sleep(0.1)
+
+        if phase in ("rollback", "rollback-cleanup"):
+            setup = kill_at(binary, ["self", "update"], root, env, "after-receipt")
+            records.append(dict(setup, phase=phase, prepares=checkpoint))
+        effects = root / "effects.md"
+        effects.write_text(
+            "# Interrupted command\n\n```{python}\n"
+            "from pathlib import Path\nPath('ran.txt').write_text('ran')\n```\n",
+            encoding="utf-8",
+        )
+        interrupted_command = ["render", effects]
+        local_only = (len(api.requests), len(assets.requests))
+        if windows and phase.endswith("cleanup"):
+            # Windows leaves cleanup to the next launch, after the helper
+            # persists its outcome and releases the two executable files.
+            command = ["--version"] if phase == "rollback-cleanup" else ["self", "update"]
+            invoke([binary, *command], cwd=root, env=env, expected=3)
             handoff = binary.with_name(".scriptorium-update-handoff.json")
             wait_for_windows_helper_exit(json.loads(handoff.read_bytes())["helper_pid"])
-            records.append(kill_at(binary, ["--version"], root, env, checkpoint))
+            assert binary.with_name(".scriptorium-update-result.json").is_file()
+            if phase == "committed-cleanup":
+                local_only = (len(api.requests), len(assets.requests))
+            event = kill_at(binary, interrupted_command, root, env, checkpoint)
+        elif phase in ("rollback", "rollback-cleanup"):
+            event = kill_at(binary, interrupted_command, root, env, checkpoint)
         else:
-            records.append(kill_at(binary, ["self", "update"], root, env, checkpoint))
-        request_count = len(api.requests)
-        first = with_handoff(binary, ["--version"], root, env)
-        assert first.returncode in (0, 1), (checkpoint, first)
-        second = with_handoff(binary, ["--version"], root, env)
-        assert second.returncode == 0, (checkpoint, second)
-        assert len(api.requests) == request_count, checkpoint
-        assert second.stdout.strip() == f"scriptorium {NEW if committed else OLD}"
-        actual = pair(binary)
-        if committed:
-            assert actual[0] == new_digest, checkpoint
-            assert json.loads(actual[1])["version"] == NEW, checkpoint
-        else:
-            assert actual == original, checkpoint
-        records[-1].update(
-            committed=committed, executableSha256=actual[0], receiptSha256=digest(actual[1]),
-            recoveryStderr=first.stderr, repeatedStderr=second.stderr,
-            recoveryStatus=first.returncode, repeatedStatus=second.returncode,
-        )
-        shutil.rmtree(root)
+            event = kill_at(binary, ["self", "update"], root, env, checkpoint)
+            local_only = (len(api.requests), len(assets.requests))
 
-    for checkpoint in (
-        "before-rollback-image", "after-rollback-image",
-        "before-rollback-receipt", "after-rollback-receipt",
-    ):
-        binary, env = install(target, paths, basename, assets, OLD, scratch / checkpoint)
-        root = binary.parent.parent
-        original = pair(binary)
-        serve_release(api, assets, key, archive, target, NEW)
-        records.append(kill_at(binary, ["self", "update"], root, env, "after-receipt"))
-        request_count = len(api.requests)
-        records.append(kill_at(binary, ["--version"], root, env, checkpoint))
-        original_pair = pair(binary)
-        first = with_handoff(binary, ["--version"], root, env)
-        second = with_handoff(binary, ["--version"], root, env)
-        assert first.returncode in (0, 1), (checkpoint, first, original_pair[0])
-        assert second.returncode == 0 and second.stdout.strip() == f"scriptorium {OLD}", second
-        assert pair(binary) == original and len(api.requests) == request_count, checkpoint
-        records[-1].update(recoveryStatus=first.returncode, repeatedStatus=second.returncode,
-                           executableSha256=original[0], receiptSha256=digest(original[1]))
+        surviving = sorted(path.name for path in binary.parent.iterdir())
+        if checkpoint.startswith(("before-copy-", "after-copy-", "before-remove-", "after-remove-")):
+            side, operation, name = checkpoint.split("-", 2)
+            assert (transaction_files[name] in surviving) == (
+                side == ("after" if operation == "copy" else "before")
+            ), checkpoint
+        if checkpoint.startswith(("before-remove-", "after-remove-")):
+            assert (journal in surviving) == (checkpoint != "after-remove-journal"), checkpoint
+            if name == "journal":
+                assert not (set(transaction_files.values()) - {journal}) & set(surviving), checkpoint
+        # On Unix a process that started from the new image before rollback
+        # must exit 1 instead of running the caller's command from that image.
+        first_status = int(not windows and not committed and pair(binary)[0] != original[0])
+        observations = []
+        for attempt, status in enumerate((first_status, 0), 1):
+            statuses = []
+            settled = with_handoff(binary, ["--version"], root, env, statuses=statuses)
+            assert settled.returncode == status, (checkpoint, phase, attempt, settled)
+            if attempt == 2:
+                assert statuses == [0], (checkpoint, phase, statuses)
+            assert settled.stdout.strip() == ("" if status else f"scriptorium {NEW if committed else OLD}")
+            actual = pair(binary)
+            if committed:
+                assert actual[0] == new_digest and json.loads(actual[1]) == expected_receipt, checkpoint
+            else:
+                assert actual == original, checkpoint
+            assert (len(api.requests), len(assets.requests)) == local_only, checkpoint
+            assert not binary.with_name(journal).exists()
+            assert not (root / "ran.txt").exists(), (checkpoint, phase, attempt)
+            observations.append(dict(status=settled.returncode, attempts=statuses, stdout=settled.stdout,
+                                     stderr=settled.stderr, executableSha256=actual[0],
+                                     receiptSha256=digest(actual[1])))
+        assert observations[1]["stderr"] == "", (checkpoint, phase, observations)
+        records.append(dict(event, committed=committed, phase=phase, surviving=surviving,
+                            apiRequests=0, assetRequests=0, observations=observations,
+                            executableSha256=actual[0], receiptSha256=digest(actual[1]),
+                            recoveryStatus=observations[0]["status"], repeatedStatus=observations[1]["status"]))
         shutil.rmtree(root)
     (evidence / "crash-receipts.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
 

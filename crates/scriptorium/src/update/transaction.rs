@@ -407,33 +407,56 @@ fn installed_pair(image: &Path, dir: &Path) -> Result<(String, Receipt)> {
 
 pub(super) fn clean(dir: &Path) -> Result<()> {
     super::checkpoint("before-cleanup");
-    #[cfg(windows)]
     let names = [
-        OLD_IMAGE,
-        OLD_RECEIPT,
-        STAGED_IMAGE,
-        super::windows::HELPER,
-        super::windows::RECOVERY_HELPER,
-        super::windows::HANDOFF,
-        JOURNAL,
+        (
+            OLD_IMAGE,
+            "before-remove-old-image",
+            "after-remove-old-image",
+        ),
+        (
+            OLD_RECEIPT,
+            "before-remove-old-receipt",
+            "after-remove-old-receipt",
+        ),
+        (
+            STAGED_IMAGE,
+            "before-remove-staged-image",
+            "after-remove-staged-image",
+        ),
+        #[cfg(windows)]
+        (
+            super::windows::HELPER,
+            "before-remove-helper",
+            "after-remove-helper",
+        ),
+        #[cfg(windows)]
+        (
+            super::windows::RECOVERY_HELPER,
+            "before-remove-recovery-helper",
+            "after-remove-recovery-helper",
+        ),
+        #[cfg(windows)]
+        (
+            super::windows::HANDOFF,
+            "before-remove-handoff",
+            "after-remove-handoff",
+        ),
+        (JOURNAL, "before-remove-journal", "after-remove-journal"),
     ];
-    #[cfg(unix)]
-    let names = [OLD_IMAGE, OLD_RECEIPT, STAGED_IMAGE, JOURNAL];
     let mut removable = Vec::new();
-    for name in names {
+    for (name, before, after) in names {
         let path = dir.join(name);
         if exists(&path)? {
             protected_file(&path)?;
-            removable.push((name, path));
+            removable.push((path, before, after));
         }
     }
-    for (name, path) in removable {
-        if name == JOURNAL {
-            super::checkpoint("after-backup-cleanup");
-        }
+    for (path, before, after) in removable {
+        super::checkpoint(before);
         fs::remove_file(path)?;
         #[cfg(unix)]
         sync_directory(dir)?;
+        super::checkpoint(after);
     }
     Ok(())
 }
@@ -614,9 +637,15 @@ fn upgrade(image: &Path, dir: &Path, profile: &Profile, old: Receipt) -> Result<
         new,
         committed: false,
     };
+    super::checkpoint("before-copy-old-image");
     copy_to(dir, OLD_IMAGE, 0o600, image)?;
+    super::checkpoint("after-copy-old-image");
+    super::checkpoint("before-copy-old-receipt");
     copy_to(dir, OLD_RECEIPT, 0o600, &dir.join(RECEIPT))?;
+    super::checkpoint("after-copy-old-receipt");
+    super::checkpoint("before-copy-staged-image");
     copy_to(dir, STAGED_IMAGE, 0o700, &staged)?;
+    super::checkpoint("after-copy-staged-image");
     scratch.close()?;
     super::checkpoint("before-journal");
     write_json(dir, JOURNAL, &journal)?;

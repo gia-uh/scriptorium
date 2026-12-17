@@ -202,7 +202,10 @@ fn save_outcome(dir: &Path, journal: &Journal, status: u8, diagnostic: String) -
         diagnostic,
         notice_shown: false,
     };
-    transaction::write_json(dir, OUTCOME, &outcome)
+    super::checkpoint("before-outcome");
+    transaction::write_json(dir, OUTCOME, &outcome)?;
+    super::checkpoint("after-outcome");
+    Ok(())
 }
 
 pub(super) fn resume(
@@ -307,8 +310,18 @@ pub(super) fn handoff(image: &Path, dir: &Path, journal: &Journal, activate: boo
         false
     };
     if !reusable {
+        super::checkpoint(if activate {
+            "before-copy-helper"
+        } else {
+            "before-copy-recovery-helper"
+        });
         transaction::copy_to(dir, name, 0o700, image)
             .map_err(|error| format!("Cannot prepare the Windows update helper: {error}"))?;
+        super::checkpoint(if activate {
+            "after-copy-helper"
+        } else {
+            "after-copy-recovery-helper"
+        });
     }
     windows_access::protected_file(&helper)?;
     if ownership::hash(&helper)? != expected {
@@ -434,8 +447,6 @@ pub(super) fn helper(current: &Path, id: &str, profile: &Profile) -> Result<u8> 
         (status, "Recovered the interrupted update.".into())
     };
     let journal = transaction::load_journal(&image, dir, profile)?;
-    super::checkpoint("before-outcome");
     save_outcome(dir, &journal, status, diagnostic)?;
-    super::checkpoint("after-outcome");
     Ok(status)
 }
