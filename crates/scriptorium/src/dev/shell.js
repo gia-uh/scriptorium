@@ -27,12 +27,13 @@
         let exporting = false;
         let selectedEdition;
         let shownKey;
+        let previewRequest;
         let position;
         let selection;
 
-        function request(path, payload) {
+        function request(path, payload, signal) {
             const headers = { Authorization: "Bearer " + capability };
-            const options = { headers, cache: "no-store", credentials: "omit", redirect: "error" };
+            const options = { headers, signal, cache: "no-store", credentials: "omit", redirect: "error" };
             if (payload) {
                 options.method = "POST";
                 headers["Content-Type"] = "application/json";
@@ -66,16 +67,23 @@
                 .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
         }
 
-        async function fetchFrameAssets(data, revision) {
+        async function fetchFrameAssets(data, revision, signal) {
             const entries = await Promise.all(data.assets.map(async id => {
                 if (!/^[a-f0-9]{32}-[0-9]+$/.test(id)) throw new Error("Invalid preview asset");
-                const response = await request(`/assets/${revision}/${id}`);
+                const response = await request(`/assets/${revision}/${id}`, undefined, signal);
                 if (!response.ok) throw new Error("Preview asset is unavailable");
                 const blob = await response.blob();
                 const url = await new Promise((resolve, reject) => {
+                    signal.throwIfAborted();
                     const reader = new FileReader();
+                    const abort = () => {
+                        reject(signal.reason);
+                        reader.abort();
+                    };
+                    signal.addEventListener("abort", abort, { once: true });
                     reader.addEventListener("load", () => resolve(reader.result), { once: true });
                     reader.addEventListener("error", () => reject(reader.error), { once: true });
+                    reader.addEventListener("loadend", () => signal.removeEventListener("abort", abort), { once: true });
                     reader.readAsDataURL(blob);
                 });
                 return [`data:,scriptorium-${id}.`, url];
@@ -154,18 +162,23 @@
             ]);
             if (shownKey === key && !explicit) return;
             const next = ++generation;
+            previewRequest?.abort();
+            previewRequest = undefined;
             shownKey = key;
             if (!selected) {
                 clearFrame();
                 return;
             }
             if (view.value === "web") {
+                const controller = new AbortController();
+                previewRequest = controller;
+                const signal = AbortSignal.any([controller.signal, listeners.signal, AbortSignal.timeout(6000)]);
                 try {
-                    const response = await request(`/unit/${current.revision}/${selected.id}`);
+                    const response = await request(`/unit/${current.revision}/${selected.id}`, undefined, signal);
                     if (!response.ok) throw new Error("Web preview is unavailable");
                     const data = await response.json();
                     if (next !== generation) return;
-                    await fetchFrameAssets(data, current.revision);
+                    await fetchFrameAssets(data, current.revision, signal);
                     if (next !== generation) return;
                     const restore = !explicit && position?.unit === selected.id ? position : undefined;
                     const replacement = localFrame(data, restore, anchor, next);
@@ -182,6 +195,8 @@
                         shownKey = undefined;
                         setError(error.message);
                     }
+                } finally {
+                    if (previewRequest === controller) previewRequest = undefined;
                 }
                 return;
             }
@@ -289,8 +304,9 @@
             get("ambient").hidden = !state.live;
             const label = view.value === "web" ? "Web · document"
                 : `${view.value === "chapter" ? "Chapter PDF · provisional" : "Book PDF"} · ${edition.value}`;
-            const previous = state.display && state.display.revision !== state.revision
-                ? ` · previous preview r${state.display.revision}` : "";
+            const previewRevision = view.value === "web" && shown ? shown.revision : state.display?.revision;
+            const previous = previewRevision !== undefined && previewRevision !== state.revision
+                ? ` · previous preview r${previewRevision}` : "";
             const previousPdf = shownPdf && (
                 shownPdf.revision !== state.revision || shownPdf.edition !== edition.value
             ) ? ` · previous PDF ${shownPdf.edition} r${shownPdf.revision}` : "";
