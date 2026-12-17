@@ -80,18 +80,28 @@ class Session:
                     require(stat.S_IMODE(self.file.parent.stat().st_mode) == 0o700,
                             "session directory was not owner-only")
                 else:
+                    path = str(self.file).removeprefix("\\\\?\\")
                     acl = subprocess.run(
-                        ["powershell", "-NoProfile", "-Command",
-                         "$a=Get-Acl -LiteralPath $env:PREVIEW_ACL_PATH; "
-                         "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; "
-                         "$rules=@($a.GetAccessRules($true,$true,"
-                         "[Security.Principal.SecurityIdentifier])); "
-                         "if ($rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid "
-                         "-or $rules[0].AccessControlType -ne 'Allow') {exit 1}"],
-                        env={**os.environ, "PREVIEW_ACL_PATH": str(self.file).removeprefix("\\\\?\\")},
+                        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                         "try { "
+                         "$acl=(Get-Acl -LiteralPath $env:PREVIEW_ACL_PATH -ErrorAction Stop); "
+                         "$raw=[System.Security.AccessControl.RawSecurityDescriptor]::new("
+                         "$acl.GetSecurityDescriptorBinaryForm(),0); "
+                         "$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+                         "if ($raw.Owner.Value -ne $sid) {exit 21}; "
+                         "if (($raw.ControlFlags -band 4096) -eq 0) {exit 22}; "
+                         "if ($raw.DiscretionaryAcl.Count -ne 1) {exit 23}; "
+                         "$ace=$raw.DiscretionaryAcl[0]; "
+                         "if ($ace.SecurityIdentifier.Value -ne $sid) {exit 24}; "
+                         "if ($ace.AccessMask -ne 2032127 -or "
+                         "$ace.AceQualifier.ToString() -ne 'AccessAllowed' -or "
+                         "$ace.AceFlags -ne 0) {exit 25}; exit 0 "
+                         "} catch {exit 20}"],
+                        env={**os.environ, "PREVIEW_ACL_PATH": path},
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
                     )
-                    require(acl.returncode == 0, "launch file had an unexpected Windows DACL")
+                    require(acl.returncode == 0,
+                            f"launch file Windows DACL verification returned {acl.returncode}")
                 return self
             except Exception as error:
                 status = self.process.poll()

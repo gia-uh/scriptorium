@@ -116,12 +116,13 @@ impl User {
         }
     }
 
-    fn descriptor(&self) -> io::Result<LocalAllocation> {
+    fn descriptor(&self, directory: bool) -> io::Result<LocalAllocation> {
         let sid = self.sid_string()?;
         let sid = sid
             .to_str()
             .ok_or_else(|| io::Error::other("invalid account SID"))?;
-        let descriptor: Vec<u16> = format!("O:{sid}D:P(A;OICI;FA;;;{sid})")
+        let inheritance = if directory { "OICI" } else { "" };
+        let descriptor: Vec<u16> = format!("O:{sid}D:P(A;{inheritance};FA;;;{sid})")
             .encode_utf16()
             .chain([0])
             .collect();
@@ -229,7 +230,7 @@ fn open_directory(path: &Path) -> io::Result<File> {
 
 pub(super) fn private_dir(path: &Path) -> io::Result<()> {
     let user = User::current()?;
-    let descriptor = user.descriptor()?;
+    let descriptor = user.descriptor(true)?;
     let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -281,7 +282,7 @@ pub(super) fn set_session_owner(path: &Path) -> io::Result<()> {
 
 fn private_file(path: &Path, disposition: FILE_CREATION_DISPOSITION) -> io::Result<File> {
     let user = User::current()?;
-    let descriptor = user.descriptor()?;
+    let descriptor = user.descriptor(false)?;
     let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
