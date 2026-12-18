@@ -252,6 +252,9 @@ def test_a_new_edition_shows_the_notice_and_update_shows_it(browser, serve, tmp_
     from scriptorium.cli import main
 
     site = build_example(tmp_path / "book")
+    # The test HTTP server compares worker revisions at whole-second precision.
+    first_revision = 1_700_000_000
+    os.utime(site / "sw.js", (first_revision, first_revision))
     ctx, page = _open(browser, serve(site), PHONE)
     _controlled(page)
     page.evaluate("scriptoriumReader.goToId('capítulo-de-la-tormenta')")
