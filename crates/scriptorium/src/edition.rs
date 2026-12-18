@@ -183,14 +183,21 @@ fn build(
     }
     let sheets = stylesheet_paths(&mut input)?;
     let root = print_root(&input.asset_base, &sheets)?;
-    let (options, stylesheets) = print_options_for_paths(spec, theme, sheets, &root)?;
+    let (options, mut stylesheets) = print_options_for_paths(spec, theme, sheets, &root)?;
     let compile = if name.is_some() {
         scriptorium_core::compile_project_print
     } else {
         scriptorium_core::compile_edition
     };
     let publication = compile(input, &options, execution, &markers)?;
-    let job = print_job(&publication, stylesheets, &root)?;
+    let asset_root = print_asset_root(&publication, &root)?;
+    if asset_root != root {
+        let prefix = root.strip_prefix(&asset_root)?;
+        for sheet in &mut stylesheets {
+            sheet.path = print_path(&prefix.join(&sheet.path))?;
+        }
+    }
+    let job = print_job(&publication, stylesheets, &asset_root)?;
     #[cfg(test)]
     tests::record(&job)?;
     let (pdf, pages) = scriptorium_pdf::render_with_page_count(job)?;
@@ -245,6 +252,33 @@ fn print_root(asset_base: &Path, sheets: &[PathBuf]) -> Result<PathBuf> {
         .ok_or("project and stylesheets must share a local print root")?;
     if root.parent().is_none() && root != asset_base {
         return Err("project and stylesheets must share a local print directory".into());
+    }
+    Ok(root.to_owned())
+}
+
+fn print_asset_root(publication: &Publication, stylesheet_root: &Path) -> Result<PathBuf> {
+    let relative_assets: Vec<_> = publication
+        .assets
+        .iter()
+        .filter(|asset| !asset.url.starts_with(['/', '#']) && url::Url::parse(&asset.url).is_err())
+        .collect();
+    // URL conversion gives comparable lexical paths on Windows as well as
+    // Unix. The renderer still checks canonical paths against the chosen root.
+    let root = stylesheet_root
+        .ancestors()
+        .find(|root| {
+            url::Url::from_directory_path(root)
+                .ok()
+                .and_then(|url| url.to_file_path().ok())
+                .is_some_and(|lexical| {
+                    relative_assets
+                        .iter()
+                        .all(|asset| asset.path.starts_with(&lexical))
+                })
+        })
+        .ok_or("project and referenced assets must share a local print root")?;
+    if root.parent().is_none() && root != stylesheet_root {
+        return Err("project and referenced assets must share a local print directory".into());
     }
     Ok(root.to_owned())
 }

@@ -385,3 +385,43 @@ fn project_print_warns_for_missing_images_without_using_the_chapter_shadow() {
     let result = cli(root, &args, 2);
     assert!(String::from_utf8_lossy(&result.stderr).contains("missing asset \"drawing.svg\""));
 }
+
+#[test]
+fn print_keeps_the_base_of_explicit_sibling_assets() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    fs::create_dir(root.join("project")).unwrap();
+    fs::create_dir(root.join("assets")).unwrap();
+    fs::write(
+        root.join("project/book.yaml"),
+        "files: [chapter.md]\ncss: print.css\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("project/chapter.md"),
+        "# Chapter\n\n![Mark](../assets/mark.svg)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("project/print.css"),
+        "p { background-image: url(../assets/style.svg); }",
+    )
+    .unwrap();
+    let image = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="50" height="50" fill="red"/></svg>"#;
+    fs::write(root.join("assets/mark.svg"), image).unwrap();
+    fs::write(root.join("assets/style.svg"), image).unwrap();
+
+    let args = ["render", "project/book.yaml", "-o", "result.pdf"];
+    cli(root, &args, 0);
+    assert!(
+        fs::read(root.join("result.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+
+    fs::remove_file(root.join("assets/style.svg")).unwrap();
+    let missing = cli(root, &args, 2);
+    let diagnostics = String::from_utf8_lossy(&missing.stderr);
+    assert!(diagnostics.contains("project/print.css"), "{diagnostics}");
+    assert!(diagnostics.contains("../assets/style.svg"), "{diagnostics}");
+}
