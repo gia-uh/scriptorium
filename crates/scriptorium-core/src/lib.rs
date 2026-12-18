@@ -269,13 +269,40 @@ pub fn compile_edition(
     mode: Option<Execution>,
     markers: &BTreeMap<(usize, usize), String>,
 ) -> Result<Publication> {
+    compile_edition_with_assets(input, options, mode, markers, AssetPolicy::Required)
+}
+
+/// Compile a project PDF edition, retaining the alt text of absent local images.
+pub fn compile_project_print(
+    input: Input,
+    options: &Options,
+    mode: Option<Execution>,
+    markers: &BTreeMap<(usize, usize), String>,
+) -> Result<Publication> {
+    compile_edition_with_assets(input, options, mode, markers, AssetPolicy::ProjectPrint)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssetPolicy {
+    Required,
+    ProjectPrint,
+    Discover,
+}
+
+fn compile_edition_with_assets(
+    input: Input,
+    options: &Options,
+    mode: Option<Execution>,
+    markers: &BTreeMap<(usize, usize), String>,
+    policy: AssetPolicy,
+) -> Result<Publication> {
     let evaluation = match mode {
         Some(mode) => {
             execute::Evaluation::Execute(Box::new(execute::Session::new(&input, mode)?), None)
         }
         None => execute::Evaluation::Disabled,
     };
-    compile_with_evaluation(input, options, evaluation, markers, true)
+    compile_with_evaluation(input, options, evaluation, markers, policy)
 }
 
 /// Compile from a revision's working tree and record the cell outputs.
@@ -312,7 +339,7 @@ pub fn compile_recording_in_snapshot(
         options,
         execute::Evaluation::Execute(session, Some(&mut recording)),
         markers,
-        true,
+        AssetPolicy::Required,
     )?;
     Ok((publication, recording))
 }
@@ -330,7 +357,7 @@ pub fn compile_replaying_execution(
         options,
         execute::Evaluation::Replay(recording, 0),
         markers,
-        true,
+        AssetPolicy::Required,
     )
 }
 
@@ -342,7 +369,7 @@ pub fn discover_preview_assets(input: Input, options: &Options) -> Result<Vec<As
         options,
         execute::Evaluation::Disabled,
         &BTreeMap::new(),
-        false,
+        AssetPolicy::Discover,
     )?;
     Ok(publication.assets)
 }
@@ -352,7 +379,7 @@ fn compile_with_evaluation(
     options: &Options,
     execution: execute::Evaluation<'_>,
     markers: &BTreeMap<(usize, usize), String>,
-    validate_assets: bool,
+    policy: AssetPolicy,
 ) -> Result<Publication> {
     let mut theme = Theme::load(
         options.theme.as_deref().unwrap_or(&input.theme),
@@ -441,7 +468,8 @@ fn compile_with_evaluation(
             .and_then(Value::as_str)
             .unwrap_or(""),
     );
-    let (assets, anchors, references) = index(&input, &blocks, &asset_origins, validate_assets)?;
+    let (assets, anchors, references) =
+        index(&input, &mut blocks, &asset_origins, policy, &mut warnings)?;
     if options.screen {
         blocks
             .iter_mut()
@@ -480,15 +508,17 @@ type Index = (Vec<Asset>, BTreeMap<String, usize>, Vec<(usize, String)>);
 
 fn index(
     input: &Input,
-    blocks: &[Block],
+    blocks: &mut [Block],
     origins: &[render::AssetOrigins],
-    validate_assets: bool,
+    policy: AssetPolicy,
+    warnings: &mut Vec<String>,
 ) -> Result<Index> {
     let mut assets = Vec::new();
     let mut seen = BTreeSet::new();
     let mut anchors = BTreeMap::new();
     let mut references = Vec::new();
-    let mut asset = |url: &str, origin: Option<Origin>| -> Result<()> {
+    let validate_assets = policy != AssetPolicy::Discover;
+    let mut asset = |url: &str, origin: Option<Origin>, image: bool| -> Result<bool> {
         let discover_absolute = !validate_assets && url.starts_with('/') && !url.starts_with("//");
         if theme::external(url) && !url.starts_with("file:") && !discover_absolute {
             if !validate_assets && !url.starts_with('#') && !url.starts_with("data:") {
@@ -500,7 +530,7 @@ fn index(
                     origin,
                 });
             }
-            return Ok(());
+            return Ok(false);
         }
         let path = theme::file_url(&input.asset_base, url)?
             .to_file_path()
@@ -517,11 +547,20 @@ fn index(
                         )
                     })
                     .unwrap_or_default();
-                return Err(format!(
+                let diagnostic = format!(
                     "{location}missing asset {url:?} under {}",
                     input.asset_base.display()
-                )
-                .into());
+                );
+                if policy == AssetPolicy::ProjectPrint
+                    && image
+                    && !theme::external(url)
+                    && absent_local_image(&path, &input.asset_base)
+                {
+                    seen.remove(&path);
+                    warnings.push(diagnostic);
+                    return Ok(true);
+                }
+                return Err(diagnostic.into());
             }
             assets.push(Asset {
                 url: url.into(),
@@ -529,9 +568,10 @@ fn index(
                 origin,
             });
         }
-        Ok(())
+        Ok(false)
     };
-    for (i, block) in blocks.iter().enumerate() {
+    for (i, block) in blocks.iter_mut().enumerate() {
+        let mut fallbacks = Vec::new();
         for tag in html::start_tags(&block.html) {
             let name = tag.name.as_slice();
             let mut attributes: Vec<_> = tag.attributes.iter().collect();
@@ -547,17 +587,59 @@ fn index(
                         let origin = origins[i]
                             .get(&(name.to_vec(), key.to_vec(), value.to_owned()))
                             .or(block.origin.as_ref());
-                        asset(value, origin.cloned())?;
+                        if asset(value, origin.cloned(), name == b"img" && key == b"src")? {
+                            let mut fallback = String::from("<span");
+                            for (name, value) in &tag.attributes {
+                                if !matches!(name.as_slice(), b"src" | b"srcset" | b"alt") {
+                                    fallback.push_str(&format!(
+                                        " {}=\"{}\"",
+                                        html::text(name),
+                                        escape(html::text(value))
+                                    ));
+                                }
+                            }
+                            fallback.push('>');
+                            fallback.push_str(&escape(html::attr(&tag, b"alt").unwrap_or("")));
+                            fallback.push_str("</span>");
+                            fallbacks.push((tag.span.start..tag.span.end, fallback));
+                        }
                     }
                     _ => {}
                 }
             }
         }
+        for (span, fallback) in fallbacks.into_iter().rev() {
+            block.html.replace_range(span, &fallback);
+        }
     }
     if let Some(entries) = input.metadata.get("assets") {
         for entry in values(entries) {
-            asset(entry.as_str().ok_or("assets must contain paths")?, None)?;
+            asset(
+                entry.as_str().ok_or("assets must contain paths")?,
+                None,
+                false,
+            )?;
         }
     }
     Ok((assets, anchors, references))
+}
+
+// Stop at the first existing component so an absent child cannot mask a
+// symlink out of the project, a dangling symlink or an inaccessible path.
+fn absent_local_image(path: &Path, base: &Path) -> bool {
+    if !path.starts_with(base) {
+        return false;
+    }
+    for component in path.ancestors() {
+        match component.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(_) if component != path => {
+                return component
+                    .canonicalize()
+                    .is_ok_and(|parent| parent.starts_with(base) && parent.is_dir());
+            }
+            _ => return false,
+        }
+    }
+    false
 }

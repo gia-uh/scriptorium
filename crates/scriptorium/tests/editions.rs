@@ -343,3 +343,45 @@ print(Path("ambient.txt").read_text())
     assert!(rejected.unwrap_err().to_string().contains("differs"));
     assert!(fs::read_to_string(&count).unwrap().lines().eq(["ran"]));
 }
+
+#[test]
+fn project_print_warns_for_missing_images_without_using_the_chapter_shadow() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let project = root.join("project");
+    fs::create_dir_all(project.join("chapters")).unwrap();
+    fs::write(project.join("book.yaml"), "files: [chapters/a.md]\n").unwrap();
+    fs::write(
+        project.join("chapters/a.md"),
+        "# First\n\nBefore ![Image & label](drawing.svg) after.\n",
+    )
+    .unwrap();
+    fs::write(project.join("chapters/drawing.svg"), "shadow").unwrap();
+
+    let args = ["render", "project/book.yaml", "-o", "result.pdf"];
+    let result = cli(root, &args, 0);
+    let diagnostics = String::from_utf8_lossy(&result.stderr);
+    assert!(diagnostics.contains("a.md:3: missing asset \"drawing.svg\""));
+    assert!(
+        fs::read(root.join("result.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+
+    fs::write(
+        project.join("drawing.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="50" height="50" fill="red"/></svg>"#,
+    )
+    .unwrap();
+    let result = cli(root, &args, 0);
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("missing asset"));
+
+    fs::remove_file(project.join("drawing.svg")).unwrap();
+    fs::write(
+        project.join("book.yaml"),
+        "files: [chapters/a.md]\nassets: [drawing.svg]\n",
+    )
+    .unwrap();
+    let result = cli(root, &args, 2);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("missing asset \"drawing.svg\""));
+}

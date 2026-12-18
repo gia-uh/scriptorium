@@ -184,7 +184,12 @@ fn build(
     let sheets = stylesheet_paths(&mut input)?;
     let root = print_root(&input.asset_base, &sheets)?;
     let (options, stylesheets) = print_options_for_paths(spec, theme, sheets, &root)?;
-    let publication = scriptorium_core::compile_edition(input, &options, execution, &markers)?;
+    let compile = if name.is_some() {
+        scriptorium_core::compile_project_print
+    } else {
+        scriptorium_core::compile_edition
+    };
+    let publication = compile(input, &options, execution, &markers)?;
     let job = print_job(&publication, stylesheets, &root)?;
     #[cfg(test)]
     tests::record(&job)?;
