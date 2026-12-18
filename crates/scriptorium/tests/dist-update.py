@@ -406,16 +406,31 @@ def custom_cargo_case(binary, env, root, windows, original, api, assets, receipt
     isolated = {name: value for name, value in env.items()
                 if name.upper() not in ("PATH", "CARGO_HOME", "CARGO_INSTALL_ROOT",
                                         "HOMEBREW_PREFIX", "HOMEBREW_CELLAR")}
-    assert not (root / ".cargo").exists()
-    request_counts = (len(api.requests), len(assets.requests))
-    result = invoke([binary, "self", "update"], cwd=root,
-                    env=dict(isolated, PATH=str(custom)), expected=2, lines=receipts)
-    assert "Package ownership is unknown" in result.stderr, result.stderr
-    assert "Replace it manually" in result.stderr, result.stderr
-    assert (len(api.requests), len(assets.requests)) == request_counts
-    assert pair(binary) == original
+    default = root / ".cargo"
+    configured = root / "unrelated-cargo"
+    assert not default.exists()
+    configured.mkdir()
+    for label, settings in (
+        ("missing-root", {}),
+        ("empty-default-root", {}),
+        ("empty-configured-root", {"CARGO_INSTALL_ROOT": str(configured)}),
+    ):
+        if label == "empty-default-root":
+            default.mkdir()
+        request_counts = (len(api.requests), len(assets.requests))
+        result = invoke([binary, "self", "update"], cwd=root,
+                        env=dict(isolated, PATH=str(custom), **settings),
+                        expected=2, lines=receipts)
+        assert "Package ownership is unknown" in result.stderr, (label, result.stderr)
+        assert "Replace it manually" in result.stderr, (label, result.stderr)
+        assert (len(api.requests), len(assets.requests)) == request_counts, label
+        assert pair(binary) == original, label
+        if label == "empty-default-root":
+            default.rmdir()
+        print(f"Signed Cargo ownership: {label} refused before network")
 
     # With the same valid receipt and no managers, the signed update succeeds.
+    configured.rmdir()
     return dict(isolated, PATH="")
 
 
@@ -586,13 +601,39 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
     (cargo / ".crates2.json").write_text(json.dumps(
         {"installs": {f"scriptorium-cli {OLD} (test)": {"bins": [binary.name]}}}
     ), encoding="utf-8")
-    request_count = len(api.requests)
-    result = invoke([cargo_image, "self", "update"], cwd=root,
-                    env=dict(env, PATH="", CARGO_INSTALL_ROOT=str(cargo)),
-                    expected=2, lines=receipts)
-    assert "Cargo owns this executable" in result.stderr
-    assert len(api.requests) == request_count
+    request_counts = (len(api.requests), len(assets.requests))
+    managed_pair = pair(cargo_image)
+    manager_env = dict(env, PATH="", CARGO_INSTALL_ROOT=str(cargo))
     inventory = cargo / ".crates2.json"
+    modern = inventory.read_bytes()
+    legacy = cargo / ".crates.toml"
+
+    def check_cargo_inventory(label, *, managed, path=""):
+        result = invoke([cargo_image, "self", "update"], cwd=root,
+                        env=dict(manager_env, PATH=path), expected=2, lines=receipts)
+        if managed:
+            assert "Cargo owns this executable" in result.stderr, result.stderr
+        else:
+            assert "Package ownership is unknown" in result.stderr, result.stderr
+            assert "Replace it manually" in result.stderr, result.stderr
+        assert (len(api.requests), len(assets.requests)) == request_counts, label
+        assert pair(cargo_image) == managed_pair, label
+        print(f"Signed Cargo ownership: {label} refused before network")
+
+    check_cargo_inventory("modern record without tool", managed=True)
+    custom_tool = cargo / ("cargo.exe" if windows else "cargo")
+    custom_tool.write_bytes(b"synthetic Cargo path")
+    custom_tool.chmod(0o700)
+    check_cargo_inventory("modern record with non-bin tool", managed=True, path=str(cargo))
+    legacy.write_text(f'[v1]\n"scriptorium-cli {OLD} (test)" = ["{binary.name}"]\n',
+                      encoding="utf-8")
+    check_cargo_inventory("agreeing inventories without tool", managed=True)
+    inventory.unlink()
+    check_cargo_inventory("legacy record without tool", managed=True)
+    inventory.write_text('{"installs": {}}', encoding="utf-8")
+    check_cargo_inventory("conflicting inventories without tool", managed=False)
+    legacy.unlink()
+    inventory.write_bytes(modern)
 
     def unreadable_inventory():
         try:
@@ -601,11 +642,7 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
             pass
         else:
             raise AssertionError("The test install inventory is readable.")
-        rejected = invoke([cargo_image, "self", "update"], cwd=root,
-                          env=dict(env, PATH="", CARGO_INSTALL_ROOT=str(cargo)),
-                          expected=2, lines=receipts)
-        assert "unknown" in rejected.stderr.lower(), rejected.stderr
-        assert len(api.requests) == request_count
+        check_cargo_inventory("unreadable inventory", managed=False)
 
     if windows:
         with windows_file_without_delete_share(inventory):
@@ -617,6 +654,7 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
         finally:
             inventory.chmod(0o600)
 
+    request_count = len(api.requests)
     unknown = root / "unknown"
     unknown.mkdir()
     if windows:

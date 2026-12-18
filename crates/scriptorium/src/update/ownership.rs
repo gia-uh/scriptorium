@@ -125,9 +125,7 @@ fn cargo_owner(image: &Path) -> Result<bool> {
         roots.insert(root.to_owned());
     }
     let mut matches = false;
-    let mut established_root = tool_root.is_some();
     for root in roots {
-        established_root |= root.is_dir();
         let modern = record(&root.join(".crates2.json"))?
             .map(|bytes| serde_json::from_slice::<CargoInventory>(&bytes))
             .transpose()?;
@@ -169,7 +167,9 @@ fn cargo_owner(image: &Path) -> Result<bool> {
             }
         }
     }
-    if cargo.is_some() && !established_root {
+    // Other roots can establish ownership through an inventory match,
+    // but their existence alone does not explain the detected tool.
+    if cargo.is_some() && tool_root.is_none() && !matches {
         return Err("The detected Cargo executable has no established installation root.".into());
     }
     Ok(matches)
