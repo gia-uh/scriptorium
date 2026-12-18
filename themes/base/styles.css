@@ -46,7 +46,7 @@ h4 { font-size:11pt; margin-top:3mm; }
 
 p { margin:0 0 3mm 0; }
 ul, ol { margin:0 0 3mm 0; padding-left:6mm; }
-li { margin-bottom:1mm; }
+li { margin-bottom:1mm; overflow-wrap:anywhere; }
 blockquote { margin:0 0 3mm 0; padding:0 0 0 5mm; border-left:2px solid var(--rule); color:var(--muted); }
 hr { border:0; border-top:1px solid var(--rule); margin:5mm 0; }
 a { color:var(--accent-dark); text-decoration:none; }

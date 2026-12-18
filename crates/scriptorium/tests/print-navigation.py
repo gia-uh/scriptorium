@@ -165,11 +165,46 @@ See the source [@sample].
     print("PASS bibliography font, links and ordinary HTML", flush=True)
 
 
+def long_entries(binary, root):
+    title = "A deliberately long chapter heading " + "with several ordinary words " * 7 + "Final label"
+    url = "https://example.test/reference/" + "%C3%A9" * 45 + "URL-END"
+    (root / "long-entries.md").write_text(f"""---
+theme: book
+title: Long entries
+---
+
+::: toc
+:::
+
+\\newpage
+
+# {title}
+
+1. {url}
+""", encoding="utf-8")
+    render(binary, root, "long-entries.md")
+    with fitz.open(root / "long-entries.pdf") as pdf:
+        assert len(pdf) == 2, len(pdf)
+        contents, chapter = pdf[0], pdf[1]
+        label_text = contents.get_text().replace("\u00ad\n", "")
+        assert title in " ".join(label_text.split())
+        assert url in "".join(chapter.get_text().split())
+        assert "2" in contents.get_text().split()
+        for page in pdf:
+            for block in page.get_text("dict")["blocks"]:
+                for line in block.get("lines", []):
+                    for span in line["spans"]:
+                        assert span["bbox"][2] <= page.rect.width - 55, span["bbox"]
+        links = [link for link in contents.get_links() if link["kind"] == fitz.LINK_GOTO]
+        assert links and all(link["page"] == chapter.number for link in links), links
+    print("PASS wrapped contents label, page number, target and plain URL", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--output", type=Path, help="retain the generated test artifacts")
-    parser.add_argument("--case", choices=("slides", "chapters", "bibliography", "all"), default="all")
+    parser.add_argument("--case", choices=("slides", "chapters", "bibliography", "long-entries", "all"), default="all")
     parser.add_argument("--theme", choices=THEMES)
     args = parser.parse_args()
     binary = args.binary.resolve()
@@ -182,6 +217,8 @@ def main():
             chapters(binary, root, (args.theme,) if args.theme else THEMES)
         if args.case in ("bibliography", "all"):
             bibliography(binary, root)
+        if args.case in ("long-entries", "all"):
+            long_entries(binary, root)
 
 
 if __name__ == "__main__":
