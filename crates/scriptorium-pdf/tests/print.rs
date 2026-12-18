@@ -429,3 +429,62 @@ fn prepared_listings_keep_raw_order_across_page_breaks() {
         }
     }
 }
+
+#[test]
+fn fits_flexible_svg_without_changing_explicit_geometry_or_hiding_other_overflow() {
+    let root = tempfile::tempdir().unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="90" viewBox="0 0 200 90">
+        <rect width="200" height="90" fill="navy"/>
+        <text x="12" y="24" fill="white" font-size="16">Figure label</text>
+      </svg>"#;
+    let asset = root.path().join("diagram.svg");
+    fs::create_dir(root.path().join("pages")).unwrap();
+    fs::write(&asset, svg).unwrap();
+    let job = |content: &str| {
+        input(
+            root.path(),
+            &format!(
+                r#"
+        <style>
+          @page {{ size: 300px 170px; margin: 0 }}
+          body {{ margin: 0; font: 16px sans-serif }}
+          [data-fixed-frame] {{ height: 110px; width: 280px; overflow: hidden }}
+          p {{ margin: 0; line-height: 20px }}
+          img {{ display: block }}
+        </style>
+        <div data-fixed-frame="1">{content}</div><p>Slide counter</p>
+    "#
+            ),
+        )
+    };
+    let fitted = render(job(
+        r#"<img src="/diagram.svg"><p>Body first</p><p>Body last</p>"#,
+    ))
+    .unwrap();
+    assert!(
+        !fitted
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("overflows"))
+    );
+    let pdf = root.path().join("fitted.pdf");
+    fs::write(&pdf, fitted.bytes).unwrap();
+    let text = inspect("pdftotext", &["-layout"], &pdf, true);
+    for marker in ["Figure label", "Body first", "Body last", "Slide counter"] {
+        assert!(text.contains(marker), "{marker}: {text}");
+    }
+
+    for content in [
+        r#"<img src="/diagram.svg" style="height: 90px"><p>Body first</p><p>Body last</p>"#,
+        r#"<div style="height: 140px"></div><p>Deliberate overflow</p>"#,
+    ] {
+        let output = render(job(content)).unwrap();
+        assert!(
+            output
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("slide 1 overflows"))
+        );
+    }
+    assert_eq!(fs::read_to_string(asset).unwrap(), svg);
+}

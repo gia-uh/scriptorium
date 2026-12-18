@@ -15,6 +15,7 @@
 
 mod font_identity;
 mod prepare;
+mod slide_fit;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -205,7 +206,27 @@ pub fn render_with_page_count(input: PrintInput) -> Result<(PdfOutput, usize), R
     let (bytes, pages) = if fixed_frames {
         let (captured, result) = umbruch::engine::capture_warnings(|| {
             let mut layout = engine.layout(&document, &options.layout)?;
-            let overflow = fixed_frame_warnings(&layout)?;
+            let mut overflows = slide_fit::overflows(&layout)?;
+            if let Some((adjusted, fitted)) =
+                slide_fit::smaller_svgs(&document, &layout, &overflows)?
+            {
+                let mut candidate = engine.layout(&adjusted, &options.layout)?;
+                let remaining = slide_fit::overflows(&candidate)?;
+                if remaining.iter().all(|item| {
+                    !fitted.contains(&item.number)
+                        && overflows
+                            .iter()
+                            .any(|original| original.number == item.number)
+                }) && candidate.print_pages().pages.len() == layout.print_pages().pages.len()
+                {
+                    layout = candidate;
+                    overflows = remaining;
+                }
+            }
+            let overflow = overflows.into_iter().map(|item| format!(
+                "slide {} overflows its fixed content area; shorten its content or move some of it to a new authored slide",
+                item.number,
+            )).collect::<Vec<_>>();
             let missing = layout.missing_glyphs_report();
             let mut bytes = Vec::new();
             let (pages, _) = layout.write_pdf(&options, &mut bytes)?;
@@ -237,67 +258,4 @@ pub fn render_with_page_count(input: PrintInput) -> Result<(PdfOutput, usize), R
         },
         pages,
     ))
-}
-
-fn fixed_frame_warnings(
-    layout: &umbruch::engine::LayoutResult,
-) -> Result<Vec<String>, umbruch::engine::Error> {
-    use umbruch::layout::query::QueryOptions;
-    const EDGE_TOLERANCE: f64 = 0.5;
-    let frames = layout.query(
-        "[data-fixed-frame]",
-        &QueryOptions {
-            attributes: vec!["data-fixed-frame".into()],
-            lines: false,
-        },
-    )?;
-    let mut warnings = Vec::new();
-    for frame in frames {
-        let Some(number) = frame["attributes"]["data-fixed-frame"]
-            .as_str()
-            .and_then(|value| value.parse::<usize>().ok())
-        else {
-            continue;
-        };
-        let Some(bounds) = frame["fragments"]
-            .as_array()
-            .and_then(|boxes| boxes.first())
-        else {
-            continue;
-        };
-        let page = bounds["page"].as_u64();
-        let left = bounds["x"].as_f64().unwrap_or_default();
-        let right = left + bounds["width"].as_f64().unwrap_or_default();
-        let top = bounds["y"].as_f64().unwrap_or_default();
-        let bottom = top + bounds["height"].as_f64().unwrap_or_default();
-        let children = layout.query(
-            &format!("[data-fixed-frame='{number}'] *"),
-            &QueryOptions {
-                lines: true,
-                ..QueryOptions::default()
-            },
-        )?;
-        let overflow = children
-            .iter()
-            .flat_map(|child| {
-                child["lines"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .chain(child["fragments"].as_array().into_iter().flatten())
-            })
-            .any(|fragment| {
-                let x = fragment["x"].as_f64().unwrap_or_default();
-                let y = fragment["y"].as_f64().unwrap_or_default();
-                fragment["page"].as_u64() != page
-                    || x < left - EDGE_TOLERANCE
-                    || x + fragment["width"].as_f64().unwrap_or_default() > right + EDGE_TOLERANCE
-                    || y < top - EDGE_TOLERANCE
-                    || y + fragment["height"].as_f64().unwrap_or_default() > bottom + EDGE_TOLERANCE
-            });
-        if overflow {
-            warnings.push(format!("slide {number} overflows its fixed content area; shorten its content or move some of it to a new authored slide"));
-        }
-    }
-    Ok(warnings)
 }
