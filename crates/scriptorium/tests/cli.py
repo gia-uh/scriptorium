@@ -560,6 +560,48 @@ Image()
     assert not assets[0].exists()
 
 
+def frozen_legacy_whitespace(binary, root):
+    interpreter = "fixture-interpreter-must-not-run"
+    first = "value = 1\n\n\nprint(value)"
+    second = "print(value + 1)"
+    legacy_first = first.replace("\n\n\n", "\n\n")
+    marker = "\nprint('\\x00SCRIPTORIUM_CELL\\x00', end='')\n"
+    fixture(root, "legacy-whitespace.md", f"""---
+execute:
+  interpreters:
+    python: [{interpreter}]
+---
+
+```python {{run echo=false}}
+{first}
+```
+
+```python {{run continue echo=false}}
+{second}
+```
+""")
+    def key(program):
+        return hashlib.sha256(f"{interpreter}\0{program}".encode()).hexdigest()
+
+    cache = {key(legacy_first): "historical first", key(legacy_first + marker + second): "historical continuation"}
+    args = ("render", "legacy-whitespace.md", "--html", "-o", "out.html", "--frozen")
+    for entries, first_output, second_output in (
+        (cache, "historical first", "historical continuation"),
+        ({**cache, key(first): "exact first"}, "exact first", "historical continuation"),
+        ({k: {"stdout": v, "dependencies": "unknown"} for k, v in cache.items()}, None, None),
+        ({**cache, key(first): {"stdout": []}}, None, "historical continuation"),
+    ):
+        frozen = fixture(root, ".scriptorium/freeze.json", json.dumps(entries))
+        before = frozen.read_bytes()
+        run = invoke(binary, root, *args)
+        document = (root / "out.html").read_text()
+        assert ("historical first" in document) == (first_output == "historical first")
+        assert ("exact first" in document) == (first_output == "exact first")
+        assert ("historical continuation" in document) == (second_output is not None)
+        assert ("block not run yet" in run.stderr) == (first_output is None)
+        assert frozen.read_bytes() == before
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -567,7 +609,7 @@ def main():
     args = parser.parse_args()
     checks = (
         tangle, tangle_drift, invalid, checkpoint_boundaries, checkpoint_descriptions,
-        checkpoint_arguments, execute, isolation,
+        checkpoint_arguments, execute, isolation, frozen_legacy_whitespace,
     )
     for check in checks:
         with tempfile.TemporaryDirectory() as directory:

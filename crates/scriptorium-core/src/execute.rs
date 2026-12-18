@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -21,6 +21,8 @@ use std::{
 const DRIVER: &str = include_str!("cell_driver.py");
 const MARK: &str = "\0SCRIPTORIUM_CELL\0";
 const BUNDLE: &str = "\0SCRIPTORIUM_BUNDLE\0";
+static LEGACY_BLANK_LINES: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\n{3,}").unwrap());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Execution {
@@ -540,25 +542,27 @@ impl Session {
             Vec::new()
         };
         let driven = cmd == &["python3", "-"];
-        let program = if driven {
-            let driver = DRIVER
-                .strip_suffix("_scriptorium_driver(%r, %r)\n")
-                .unwrap();
-            format!(
-                "{driver}_scriptorium_driver({}, {})\n",
-                list_repr(&chain),
-                repr(&code.source)
-            )
-        } else if chain.is_empty() {
-            code.source.clone()
-        } else {
-            format!(
-                "{}\nprint({}, end='')\n{}",
-                chain.join("\n"),
-                repr(MARK),
-                code.source
-            )
+        let program_for = |chain: &[String], source: &str| {
+            if driven {
+                let driver = DRIVER
+                    .strip_suffix("_scriptorium_driver(%r, %r)\n")
+                    .unwrap();
+                format!(
+                    "{driver}_scriptorium_driver({}, {})\n",
+                    list_repr(chain),
+                    repr(source)
+                )
+            } else if chain.is_empty() {
+                source.to_owned()
+            } else {
+                format!(
+                    "{}\nprint({}, end='')\n{source}",
+                    chain.join("\n"),
+                    repr(MARK)
+                )
+            }
         };
+        let program = program_for(&chain, &code.source);
         let paths = self
             .search
             .iter()
@@ -570,9 +574,33 @@ impl Session {
             .as_ref()
             .and_then(|salts| salts.get(self.interval))
             .map_or("", String::as_str);
-        let key = sha(format!("{}{paths}{salt}\0{program}", cmd.join(" ")).as_bytes());
+        let interpreter = cmd.join(" ");
+        let key_for =
+            |program: &str| sha(format!("{interpreter}{paths}{salt}\0{program}").as_bytes());
+        let key = key_for(&program);
         let result = if self.mode == Execution::Frozen {
-            let Some(result) = self.cache.get(&key).and_then(CellResult::cached) else {
+            let cached = self.cache.get(&key).or_else(|| {
+                // The Python footnote pass collapsed blank lines inside fences before hashing.
+                // Try those keys only for legacy entries. Native execution and echo keep the
+                // original bytes, and exact entries always take precedence.
+                if !code.source.contains("\n\n\n")
+                    && !chain.iter().any(|cell| cell.contains("\n\n\n"))
+                {
+                    return None;
+                }
+                let legacy_source = LEGACY_BLANK_LINES.replace_all(&code.source, "\n\n");
+                let legacy_chain = chain
+                    .iter()
+                    .map(|cell| LEGACY_BLANK_LINES.replace_all(cell, "\n\n").into_owned())
+                    .collect::<Vec<_>>();
+                let legacy_key = key_for(&program_for(&legacy_chain, &legacy_source));
+                self.cache
+                    .get(&legacy_key)
+                    .filter(|value| value.get("dependencies").is_none())
+            });
+            let Some((cached, result)) =
+                cached.and_then(|value| CellResult::cached(value).map(|result| (value, result)))
+            else {
                 warnings.push(format!(
                     "{loc}{} block not run yet, so it has no output",
                     code.language
@@ -581,7 +609,7 @@ impl Session {
                 self.chain.insert(code.language.clone(), chain);
                 return Ok(String::new());
             };
-            if self.cache[&key].get("dependencies").is_some() {
+            if cached.get("dependencies").is_some() {
                 warnings.push(format!(
                     "{loc}{} block uses cached output with unverified external dependencies",
                     code.language
