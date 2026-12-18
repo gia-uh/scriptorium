@@ -627,7 +627,15 @@ fn index(
 // Stop at the first existing component so an absent child cannot mask a
 // symlink out of the project, a dangling symlink or an inaccessible path.
 fn absent_local_image(path: &Path, base: &Path) -> bool {
-    if !path.starts_with(base) {
+    // Match the lexical form produced by file_url for the asset. On Windows,
+    // converting a file URL to a path removes the canonical verbatim prefix.
+    let Some(lexical_base) = theme::file_url(base, ".")
+        .ok()
+        .and_then(|url| url.to_file_path().ok())
+    else {
+        return false;
+    };
+    if !path.starts_with(lexical_base) {
         return false;
     }
     for component in path.ancestors() {
