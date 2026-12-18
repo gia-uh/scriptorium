@@ -24,8 +24,6 @@ def check_linkage(binary: Path) -> None:
         match = re.search(r"cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform \S+\s+minos (\S+)", load)
         assert match is not None, load
         print(f"Mach-O LC_BUILD_VERSION minos {match.group(1)}")
-    elif os.name == "nt":
-        windows_linkage(binary)
 
 
 def windows_dependencies(output: str) -> dict[str, list[str]]:
@@ -49,14 +47,17 @@ def windows_dependencies(output: str) -> dict[str, list[str]]:
     return imports
 
 
-def windows_linkage(binary: Path) -> None:
+def windows_linkage(binary: Path, observed: set[Path]) -> None:
     import ctypes
     from ctypes import wintypes
 
     assert sys.getwindowsversion()[:3] == (10, 0, 20348), sys.getwindowsversion()
     assert os.environ["PROCESSOR_ARCHITECTURE"] == "AMD64"
+    checkout = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent, text=True,
+    ).strip()
     print(f"Windows import audit: {sys.getwindowsversion()}, AMD64, "
-          f"commit={os.environ.get('GITHUB_SHA', 'local')}, "
+          f"checkout={checkout}, event={os.environ.get('GITHUB_SHA', 'local')}, "
           f"run={os.environ.get('GITHUB_RUN_ID', 'local')}, "
           f"attempt={os.environ.get('GITHUB_RUN_ATTEMPT', 'local')}, "
           f"image={os.environ.get('ImageVersion', 'unknown')}")
@@ -71,20 +72,26 @@ def windows_linkage(binary: Path) -> None:
     assert tools, "The native Windows runner must provide MSVC dumpbin."
 
     stock = (Path(os.environ["SystemRoot"]) / "System32").resolve()
-    get_filename = ctypes.WinDLL("kernel32").GetModuleFileNameW
+    loader = ctypes.WinDLL("kernel32", use_last_error=True)
+    load_library = loader.LoadLibraryExW
+    load_library.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD]
+    load_library.restype = wintypes.HMODULE
+    get_filename = loader.GetModuleFileNameW
     get_filename.argtypes = [wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD]
     get_filename.restype = wintypes.DWORD
 
-    def stock_module(name):
+    def stock_module(name, *, required):
         assert not re.match(r"(vcruntime|msvcp|msvcr|concrt|vcomp)\d", name), name
         # The native loader resolves API contracts to their actual host DLLs.
         # LOAD_LIBRARY_SEARCH_SYSTEM32 keeps the archive and runner tools off the search path.
-        try:
-            library = ctypes.WinDLL(name, winmode=0x800)
-        except OSError as error:
-            raise AssertionError(f"Windows system dependency unavailable: {name}") from error
+        handle = load_library(name, None, 0x800)
+        if not handle:
+            error = ctypes.get_last_error()
+            if not required and error == 126:  # ERROR_MOD_NOT_FOUND
+                return None
+            raise AssertionError(f"Windows system dependency unavailable: {name} ({error})")
         filename = ctypes.create_unicode_buffer(32768)
-        assert 0 < get_filename(library._handle, filename, len(filename)) < len(filename), name
+        assert 0 < get_filename(handle, filename, len(filename)) < len(filename), name
         resolved = Path(filename.value).resolve()
         assert resolved.parent == stock, (name, resolved)
         assert not re.match(r"(vcruntime|msvcp|msvcr|concrt|vcomp)\d",
@@ -93,15 +100,18 @@ def windows_linkage(binary: Path) -> None:
 
     control = "scriptorium-nonexistent-system-dependency.dll"
     try:
-        stock_module(control)
+        stock_module(control, required=True)
     except AssertionError as error:
-        assert str(error) == f"Windows system dependency unavailable: {control}"
+        assert str(error) == f"Windows system dependency unavailable: {control} (126)"
         print(f"Windows missing dependency control rejected: {control}")
     else:
         raise AssertionError("Windows audit accepted a nonexistent system dependency")
 
     print(subprocess.check_output([tools[0], "/IMPORTS", str(binary)], text=True), end="")
-    pending = [binary]
+    observed = {path.resolve() for path in observed} - {binary.resolve()}
+    for path in observed:
+        assert path.parent == stock, path
+    pending = [*sorted(observed), binary]
     checked = set()
     resolved = {}
     while pending:
@@ -117,14 +127,26 @@ def windows_linkage(binary: Path) -> None:
             print(f"Windows {image.name} {kind} imports ({len(names)}): "
                   f"{', '.join(names) or '(none)'}")
             for name in names:
+                # The CLI's own delay imports must resolve. For system DLLs,
+                # probe optional delay imports but follow only required edges
+                # and the DLLs actually loaded by the candidate during render.
+                required = image == binary or kind == "direct"
                 if name not in resolved:
-                    resolved[name] = stock_module(name)
-                    pending.append(resolved[name])
-                print(f"Windows {image.name} {kind}: {name} -> {resolved[name]}")
-    print(f"Windows import closure: {len(checked) - 1} system DLLs, {len(resolved)} import names")
+                    host = stock_module(name, required=required)
+                    if host is not None:
+                        resolved[name] = host
+                host = resolved.get(name)
+                if host is None:
+                    print(f"Windows {image.name} {kind}: {name} -> unavailable (OS delay import)")
+                else:
+                    if required:
+                        pending.append(host)
+                    print(f"Windows {image.name} {kind}: {name} -> {host}")
+    print(f"Windows import closure: {len(checked) - 1} system DLLs, "
+          f"{len(resolved)} resolved import names, {len(observed)} runtime modules")
 
 
-def windows_runtime_modules(binary: Path, root: Path, env: dict[str, str]) -> None:
+def windows_runtime_modules(binary: Path, root: Path, env: dict[str, str]) -> set[Path]:
     import ctypes
     from ctypes import wintypes
 
@@ -177,6 +199,7 @@ def windows_runtime_modules(binary: Path, root: Path, env: dict[str, str]) -> No
         assert not re.match(r"(vcruntime|msvcp)\d", module.name.lower()), module
         print(f"Loaded Windows module {resolved}")
     assert (root / "abi.pdf").read_bytes().startswith(b"%PDF-")
+    return observed
 
 
 def check(directory: Path, target: str) -> None:
@@ -240,7 +263,7 @@ def check(directory: Path, target: str) -> None:
             )
         try:
             if windows:
-                windows_runtime_modules(binary, root, env)
+                windows_linkage(binary, windows_runtime_modules(binary, root, env))
 
             def call(*args: str):
                 return subprocess.run(
