@@ -25,22 +25,103 @@ def check_linkage(binary: Path) -> None:
         assert match is not None, load
         print(f"Mach-O LC_BUILD_VERSION minos {match.group(1)}")
     elif os.name == "nt":
-        program_files = Path(os.environ["ProgramFiles(x86)"])
-        vswhere = program_files / "Microsoft Visual Studio/Installer/vswhere.exe"
-        tools = subprocess.check_output(
-            [str(vswhere), "-latest", "-products", "*", "-find",
-             r"VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe"], text=True
-        ).splitlines()
-        assert tools, "The native Windows runner must provide MSVC dumpbin."
-        linked = subprocess.check_output([tools[0], "/DEPENDENTS", str(binary)], text=True)
-        stock = Path(os.environ["SystemRoot"]) / "System32"
-        modules = re.findall(r"^\s*([\w.-]+\.dll)\s*$", linked, flags=re.IGNORECASE | re.MULTILINE)
-        assert modules, linked
-        for module in modules:
-            assert not re.match(r"(vcruntime|msvcp)\d", module.lower()), module
-            assert module.lower().startswith(("api-ms-win-", "ext-ms-win-")) or (stock / module).is_file(), module
-        print(linked, end="")
-        print(subprocess.check_output([tools[0], "/IMPORTS", str(binary)], text=True), end="")
+        windows_linkage(binary)
+
+
+def windows_dependencies(output: str) -> dict[str, list[str]]:
+    imports = {"direct": [], "delay": []}
+    headings = {
+        "Image has the following dependencies:": "direct",
+        "Image has the following delay load dependencies:": "delay",
+    }
+    kind = None
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("Image has the following"):
+            kind = headings[line]
+        elif not line or line == "Summary":
+            continue
+        elif re.fullmatch(r"[\w.-]+\.dll", line, re.IGNORECASE):
+            assert kind is not None, line
+            imports[kind].append(line.lower())
+        elif line.lower().endswith(".dll") and not line.startswith("Dump of file "):
+            raise AssertionError(f"Unrecognized dependency entry: {line}")
+    return imports
+
+
+def windows_linkage(binary: Path) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    assert sys.getwindowsversion()[:3] == (10, 0, 20348), sys.getwindowsversion()
+    assert os.environ["PROCESSOR_ARCHITECTURE"] == "AMD64"
+    print(f"Windows import audit: {sys.getwindowsversion()}, AMD64, "
+          f"commit={os.environ.get('GITHUB_SHA', 'local')}, "
+          f"run={os.environ.get('GITHUB_RUN_ID', 'local')}, "
+          f"attempt={os.environ.get('GITHUB_RUN_ATTEMPT', 'local')}, "
+          f"image={os.environ.get('ImageVersion', 'unknown')}")
+    with binary.open("rb") as stream:
+        print(f"Windows import audit executable SHA256 {hashlib.file_digest(stream, 'sha256').hexdigest()}")
+    program_files = Path(os.environ["ProgramFiles(x86)"])
+    vswhere = program_files / "Microsoft Visual Studio/Installer/vswhere.exe"
+    tools = subprocess.check_output(
+        [str(vswhere), "-latest", "-products", "*", "-find",
+         r"VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe"], text=True
+    ).splitlines()
+    assert tools, "The native Windows runner must provide MSVC dumpbin."
+
+    stock = (Path(os.environ["SystemRoot"]) / "System32").resolve()
+    get_filename = ctypes.WinDLL("kernel32").GetModuleFileNameW
+    get_filename.argtypes = [wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD]
+    get_filename.restype = wintypes.DWORD
+
+    def stock_module(name):
+        assert not re.match(r"(vcruntime|msvcp|msvcr|concrt|vcomp)\d", name), name
+        # The native loader resolves API contracts to their actual host DLLs.
+        # LOAD_LIBRARY_SEARCH_SYSTEM32 keeps the archive and runner tools off the search path.
+        try:
+            library = ctypes.WinDLL(name, winmode=0x800)
+        except OSError as error:
+            raise AssertionError(f"Windows system dependency unavailable: {name}") from error
+        filename = ctypes.create_unicode_buffer(32768)
+        assert 0 < get_filename(library._handle, filename, len(filename)) < len(filename), name
+        resolved = Path(filename.value).resolve()
+        assert resolved.parent == stock, (name, resolved)
+        assert not re.match(r"(vcruntime|msvcp|msvcr|concrt|vcomp)\d",
+                            resolved.name.lower()), resolved
+        return resolved
+
+    control = "scriptorium-nonexistent-system-dependency.dll"
+    try:
+        stock_module(control)
+    except AssertionError as error:
+        assert str(error) == f"Windows system dependency unavailable: {control}"
+        print(f"Windows missing dependency control rejected: {control}")
+    else:
+        raise AssertionError("Windows audit accepted a nonexistent system dependency")
+
+    print(subprocess.check_output([tools[0], "/IMPORTS", str(binary)], text=True), end="")
+    pending = [binary]
+    checked = set()
+    resolved = {}
+    while pending:
+        image = pending.pop()
+        if image in checked:
+            continue
+        checked.add(image)
+        output = subprocess.check_output([tools[0], "/DEPENDENTS", str(image)], text=True)
+        imports = windows_dependencies(output)
+        if image == binary:
+            assert imports["direct"], output
+        for kind, names in imports.items():
+            print(f"Windows {image.name} {kind} imports ({len(names)}): "
+                  f"{', '.join(names) or '(none)'}")
+            for name in names:
+                if name not in resolved:
+                    resolved[name] = stock_module(name)
+                    pending.append(resolved[name])
+                print(f"Windows {image.name} {kind}: {name} -> {resolved[name]}")
+    print(f"Windows import closure: {len(checked) - 1} system DLLs, {len(resolved)} import names")
 
 
 def windows_runtime_modules(binary: Path, root: Path, env: dict[str, str]) -> None:
@@ -105,6 +186,8 @@ def check(directory: Path, target: str) -> None:
     checksum = archive.with_name(f"{archive.name}.sha256").read_text().split()[0]
     with archive.open("rb") as stream:
         assert hashlib.file_digest(stream, "sha256").hexdigest() == checksum
+
+    print(f"{target} archive SHA256 {checksum}")
 
     with tempfile.TemporaryDirectory(prefix="scriptorium-dist-") as scratch:
         root = Path(scratch).resolve()
