@@ -147,6 +147,40 @@ outputs: {plain: {format: tangle}, staged: {format: tangle, checkpoints: true}}
     assert not (root / "combined/__init__.py").exists()
 
 
+def tangle_drift(binary, root):
+    source = "tools.md"
+    command = ("tangle", "--test", "-d", "exports", source)
+    fixture(root, source, "# No exports\n")
+    empty = invoke(binary, root, *command, status=2)
+    assert "no exports in selected snapshot" in empty.stderr
+    assert not (root / "exports").exists()
+
+    program = "```python {export=tools/main.py}\nvalue = 1\n```\n"
+    fixture(root, source, program)
+    missing = invoke(binary, root, *command, status=1)
+    assert missing.stderr.strip() == "tangle drift: tools/main.py"
+    assert not (root / "exports").exists()
+    invoke(binary, root, "tangle", "-d", "exports", source)
+    initializer = root / "exports/tools/__init__.py"
+    assert initializer.read_bytes() == b""
+    initializer.unlink()
+    invoke(binary, root, *command)
+    assert not initializer.exists()
+    initializer.write_bytes(b"# Custom initializer\n")
+    invoke(binary, root, *command)
+    invoke(binary, root, "tangle", "-d", "exports", source)
+    assert initializer.read_bytes() == b"# Custom initializer\n"
+
+    fixture(root, source, program + "```python {export=tools/__init__.py}\nvalue = 2\n```\n")
+    changed = invoke(binary, root, *command, status=1)
+    assert changed.stderr.strip() == "tangle drift: tools/__init__.py"
+    assert initializer.read_bytes() == b"# Custom initializer\n"
+    initializer.unlink()
+    missing = invoke(binary, root, *command, status=1)
+    assert missing.stderr.strip() == "tangle drift: tools/__init__.py"
+    assert not initializer.exists()
+
+
 def checkpoint_boundaries(binary, root):
     early = "```python {export=court.py}\nprint(1)\n```\n\n::: checkpoint early\n:::\n\n"
     manifest = fixture(root, "Book Plan.yaml", "files: [Chapter 2.md]\n")
@@ -532,7 +566,7 @@ def main():
     parser.add_argument("--oracle", type=lambda p: Path(p).resolve())
     args = parser.parse_args()
     checks = (
-        tangle, invalid, checkpoint_boundaries, checkpoint_descriptions,
+        tangle, tangle_drift, invalid, checkpoint_boundaries, checkpoint_descriptions,
         checkpoint_arguments, execute, isolation,
     )
     for check in checks:

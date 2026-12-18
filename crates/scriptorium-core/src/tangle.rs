@@ -770,8 +770,8 @@ pub fn extract(
     let mut paths = Vec::new();
     for (path, entry) in plan {
         if test {
-            if entry.automatic && path.exists()
-                || fs::read(&path).is_ok_and(|bytes| bytes == entry.bytes.as_bytes())
+            // Package initializers created implicitly are outside the authored exports.
+            if entry.automatic || fs::read(&path).is_ok_and(|bytes| bytes == entry.bytes.as_bytes())
             {
                 continue;
             }
