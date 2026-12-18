@@ -11,7 +11,7 @@ use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
 use percent_encoding::percent_decode_str;
 use tempfile::TempDir;
 
-use crate::{PrintInput, RenderError};
+use crate::{PrintInput, RenderError, font_identity};
 
 pub(super) struct Prepared {
     pub html: String,
@@ -24,6 +24,7 @@ struct Staging {
     root: PathBuf,
     directory: TempDir,
     staged: HashMap<(String, Kind), String>,
+    font_names: HashMap<String, String>,
     active: HashSet<String>,
     next_file: usize,
     svg_depth: usize,
@@ -184,7 +185,28 @@ impl Staging {
             }
             _ => (bytes, "bin"),
         };
-        let name = self.write(&bytes, extension)?;
+        let mut postscript = font_identity::postscript_name(&bytes);
+        let mut derivative = None;
+        if let Some(original) = &postscript
+            && let Some(previous) = self.font_names.get(original)
+            && fs::read(self.directory.path().join(previous))? != bytes
+        {
+            let prefix = &original[..original.len().min(42)];
+            let alias = (self.next_file..)
+                .map(|index| format!("{prefix}-Scriptorium-{index}"))
+                .find(|candidate| !self.font_names.contains_key(candidate))
+                .expect("render staging has a finite number of fonts");
+            derivative = font_identity::with_postscript_name(bytes.clone(), &alias);
+            if derivative.is_some() {
+                postscript = Some(alias);
+            }
+        }
+        let name = self.write(derivative.as_deref().unwrap_or(&bytes), extension)?;
+        if let Some(postscript) = postscript {
+            self.font_names
+                .entry(postscript)
+                .or_insert_with(|| name.clone());
+        }
         let reference = with_fragment(&name, url);
         self.staged.insert(key, name);
         Ok(reference)
@@ -534,6 +556,7 @@ pub(super) fn prepare(input: PrintInput) -> Result<Prepared, RenderError> {
         root,
         directory: tempfile::tempdir()?,
         staged: HashMap::new(),
+        font_names: HashMap::new(),
         active: HashSet::new(),
         next_file: 0,
         svg_depth: 0,

@@ -13,6 +13,7 @@
 //! Relative dependencies in a data SVG use the logical path of the resource
 //! that supplied the data URL. SVG resource nesting is limited to 32 levels.
 
+mod font_identity;
 mod prepare;
 
 use std::path::PathBuf;
