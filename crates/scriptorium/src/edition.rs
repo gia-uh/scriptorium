@@ -181,9 +181,11 @@ fn build(
         warnings(&publication);
         return Ok(());
     }
-    let (options, stylesheets) = print_options(&mut input, spec, theme, None)?;
+    let sheets = stylesheet_paths(&mut input)?;
+    let root = print_root(&input.asset_base, &sheets)?;
+    let (options, stylesheets) = print_options_for_paths(spec, theme, sheets, &root)?;
     let publication = scriptorium_core::compile_edition(input, &options, execution, &markers)?;
-    let job = print_job(&publication, stylesheets, &publication.input.asset_base)?;
+    let job = print_job(&publication, stylesheets, &root)?;
     #[cfg(test)]
     tests::record(&job)?;
     let (pdf, pages) = scriptorium_pdf::render_with_page_count(job)?;
@@ -210,17 +212,48 @@ pub(crate) fn print_options(
     theme: Option<String>,
     staged_root: Option<&Path>,
 ) -> Result<(Options, Vec<Stylesheet>)> {
+    let paths = stylesheet_paths(input)?;
+    print_options_for_paths(spec, theme, paths, staged_root.unwrap_or(&input.asset_base))
+}
+
+fn stylesheet_paths(input: &mut Input) -> Result<Vec<PathBuf>> {
     let stylesheets = match input.metadata.remove("css") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Sequence(values)) => values,
         Some(value) => vec![value],
     };
-    let stylesheets = stylesheets
+    stylesheets
         .into_iter()
         .map(|value| {
             let path = value.as_str().ok_or("css must contain paths")?;
-            let actual = input.asset_base.join(path).canonicalize()?;
-            let logical = actual.strip_prefix(staged_root.unwrap_or(&input.asset_base))?;
+            Ok(input.asset_base.join(path).canonicalize()?)
+        })
+        .collect()
+}
+
+fn print_root(asset_base: &Path, sheets: &[PathBuf]) -> Result<PathBuf> {
+    // Declared stylesheets retain their own bases, including sibling
+    // directories. The PDF crate stages only referenced local resources.
+    let root = asset_base
+        .ancestors()
+        .find(|root| sheets.iter().all(|sheet| sheet.starts_with(root)))
+        .ok_or("project and stylesheets must share a local print root")?;
+    if root.parent().is_none() && root != asset_base {
+        return Err("project and stylesheets must share a local print directory".into());
+    }
+    Ok(root.to_owned())
+}
+
+fn print_options_for_paths(
+    spec: &Value,
+    theme: Option<String>,
+    paths: Vec<PathBuf>,
+    root: &Path,
+) -> Result<(Options, Vec<Stylesheet>)> {
+    let stylesheets = paths
+        .into_iter()
+        .map(|actual| {
+            let logical = actual.strip_prefix(root)?;
             Ok(Stylesheet {
                 css: fs::read_to_string(&actual)?,
                 path: print_path(logical)?,
@@ -302,6 +335,52 @@ mod tests {
             )?;
             Ok(())
         })
+    }
+
+    #[test]
+    fn print_preserves_the_base_of_a_sibling_stylesheet() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let project = scratch.path().join("project");
+        let shared = scratch.path().join("shared");
+        fs::create_dir(&project)?;
+        fs::create_dir(&shared)?;
+        fs::write(
+            project.join("chapter.md"),
+            "# Shared stylesheet\n\nProbe text.\n",
+        )?;
+        let manifest = project.join("scriptorium.yaml");
+        fs::write(&manifest, "files: [chapter.md]\ncss: ../shared/print.css\n")?;
+        fs::write(
+            shared.join("print.css"),
+            "p { background-image: url(mark.svg); }",
+        )?;
+        fs::write(
+            shared.join("mark.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>"#,
+        )?;
+        let output = project.join("probe.pdf");
+        let render_fixture = || {
+            render(
+                Input::load(&manifest)?,
+                Request {
+                    source: manifest.clone(),
+                    project: true,
+                    output: Some(output.clone()),
+                    theme: None,
+                    only: Vec::new(),
+                    html: false,
+                    format: None,
+                    execution: None,
+                },
+            )
+        };
+        render_fixture()?;
+        assert!(fs::read(&output)?.starts_with(b"%PDF-"));
+        fs::rename(shared.join("mark.svg"), project.join("mark.svg"))?;
+        let missing = render_fixture().expect_err("must not use the project copy");
+        assert!(missing.to_string().contains("shared/print.css"));
+        assert!(missing.to_string().contains("mark.svg"));
+        Ok(())
     }
 
     #[test]
