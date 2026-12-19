@@ -2,6 +2,7 @@
 mod execute;
 mod html;
 mod math;
+mod math_syntax;
 mod media;
 mod prepare;
 mod publication;

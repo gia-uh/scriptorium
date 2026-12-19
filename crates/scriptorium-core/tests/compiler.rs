@@ -582,3 +582,117 @@ fn indexes_publication_order_and_cross_file_navigation() {
     );
     fs::remove_dir_all(base).unwrap();
 }
+
+fn compile_markdown(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("scriptorium-math-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("document.md");
+    fs::write(&path, source).unwrap();
+    let input = Input::load(&path).unwrap();
+    let publication = compile(input, &Options::default()).unwrap();
+    let html = publication.html().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    html
+}
+
+#[test]
+fn math_allows_whitespace_at_inline_delimiters() {
+    let html = compile_markdown(
+        "inline-space",
+        "Inline $x_1 = $ false and $ x_2$ true and $x_3$.\n",
+    );
+    assert_eq!(html.matches("<svg").count(), 3, "{html}");
+    assert!(!html.contains("$x_1"), "{html}");
+    assert!(!html.contains("$ x_2"), "{html}");
+    assert!(!html.contains("class=\"math-err\""), "{html}");
+}
+
+#[test]
+fn math_display_blocks_survive_list_markers_and_paragraphs() {
+    let html = compile_markdown(
+        "display-list",
+        "Text $$d = e\n  - f$$ end.\n\n$$\na = b\n  + c\n$$\n\n- normal item\n- second item\n",
+    );
+    assert_eq!(html.matches("class=\"math-display\"").count(), 2, "{html}");
+    assert_eq!(html.matches("<svg").count(), 2, "{html}");
+    assert!(!html.contains("$$"), "{html}");
+    assert!(html.contains("Text") && html.contains("end."), "{html}");
+    assert!(html.contains("<li>normal item</li>"), "{html}");
+    assert!(html.contains("<li>second item</li>"), "{html}");
+    assert!(!html.contains("<li>f"), "{html}");
+    assert!(!html.contains("<li>c"), "{html}");
+}
+
+#[test]
+fn math_preserves_escaped_currency_malformed_code_and_lists() {
+    let html = compile_markdown(
+        "adverse",
+        r#"Price \$5 and \$x\$ literal.
+
+Price $5 and $10 today. Range $5-$10.
+
+Money $$ maybe and unclosed $foo.
+
+Unclosed $foo bar.
+
+Text $$ not closed and $x$ math.
+
+Code `$x_1 = $` and `$$inside$$`.
+
+```text
+$x_1 = $
+$$x$$
+```
+
+- normal item
+"#,
+    );
+    assert_eq!(html.matches("<svg").count(), 1, "{html}");
+    assert!(!html.contains("class=\"math-display\""), "{html}");
+    assert!(!html.contains("class=\"math-err\""), "{html}");
+    assert!(html.contains("Price $5 and $x$ literal."), "{html}");
+    assert!(
+        html.contains("Price $5 and $10 today. Range $5-$10."),
+        "{html}"
+    );
+    assert!(html.contains("Money $$ maybe and unclosed $foo."), "{html}");
+    assert!(html.contains("Unclosed $foo bar."), "{html}");
+    assert!(html.contains("Text $$ not closed and"), "{html}");
+    assert_eq!(html.matches("<svg").count(), 1, "{html}");
+    assert!(html.contains("<code>$x_1 = $</code>"), "{html}");
+    assert!(
+        html.contains("$x_1 = $") && html.contains("$$x$$"),
+        "{html}"
+    );
+    assert!(html.contains("<li>normal item</li>"), "{html}");
+}
+
+#[test]
+fn math_renders_valid_formulas_tags_and_links() {
+    let html = compile_markdown(
+        "valid",
+        r#"Inline $x^2 + y^2$ and $\text{arr}_\text{tom}(c)$ in [a link](https://example.test/path).
+
+$$
+\begin{aligned}
+x &= 2 \\
+y &= 3
+\end{aligned}\tag{1}
+$$
+
+$$c_{k'} = c_k \tag{$*$}$$
+
+Escaped \\$x$ math after slashes.
+"#,
+    );
+    assert_eq!(html.matches("class=\"math-display\"").count(), 2, "{html}");
+    assert_eq!(html.matches("<svg").count(), 5, "{html}");
+    assert!(html.contains("data-labels=\"true\""), "{html}");
+    assert!(
+        html.contains("href=\"https://example.test/path\""),
+        "{html}"
+    );
+    assert!(html.contains("Escaped \\"), "{html}");
+    assert!(!html.contains("class=\"math-err\""), "{html}");
+}

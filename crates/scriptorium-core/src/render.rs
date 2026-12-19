@@ -270,15 +270,17 @@ impl<'a> Compiler<'a> {
                             )
                         })
                     };
-                    let input = crate::html::markdown_input(markdown, MARKDOWN_OPTIONS);
+                    let source = crate::html::markdown_input(markdown, MARKDOWN_OPTIONS);
+                    let input = crate::math_syntax::mask_math(&source, MARKDOWN_OPTIONS);
                     let parser = Parser::new_with_broken_link_callback(
-                        &input,
+                        &input.text,
                         MARKDOWN_OPTIONS,
                         Some(callback),
                     );
                     for (mut event, range) in parser.into_offset_iter() {
+                        event = input.restore(event);
                         if matches!(event, Event::Html(_))
-                            && input[range.clone()] != markdown[range.clone()]
+                            && source[range.clone()] != markdown[range.clone()]
                         {
                             event = Event::Html(markdown[range.clone()].into());
                         }
@@ -392,12 +394,15 @@ impl<'a> Compiler<'a> {
                 if code.run {
                     let output = self.execution.run(&code, self.input, self.warnings)?;
                     if !output.is_empty() {
-                        let parsed = crate::html::markdown_input(&output, MARKDOWN_OPTIONS);
-                        let events = Parser::new_ext(&parsed, MARKDOWN_OPTIONS)
+                        let output_source = crate::html::markdown_input(&output, MARKDOWN_OPTIONS);
+                        let parsed =
+                            crate::math_syntax::mask_math(&output_source, MARKDOWN_OPTIONS);
+                        let events = Parser::new_ext(&parsed.text, MARKDOWN_OPTIONS)
                             .into_offset_iter()
                             .map(|(event, range)| {
+                                let event = parsed.restore(event);
                                 if matches!(event, Event::Html(_))
-                                    && parsed[range.clone()] != output[range.clone()]
+                                    && output_source[range.clone()] != output[range.clone()]
                                 {
                                     (Event::Html(output[range.clone()].into()), range)
                                 } else {
@@ -427,8 +432,9 @@ impl<'a> Compiler<'a> {
                 let level = (*level as u8 + level_offset).min(6);
                 let label: String = events
                     .iter()
-                    .filter_map(|(e, _)| match e {
-                        Event::Text(s) | Event::Code(s) | Event::InlineMath(s) => Some(s.as_ref()),
+                    .filter_map(|(e, range)| match e {
+                        Event::Text(s) | Event::Code(s) => Some(s.as_ref()),
+                        Event::InlineMath(_) => Some(crate::math_syntax::inner(text, range, false)),
                         _ => None,
                     })
                     .collect();
@@ -480,16 +486,12 @@ impl<'a> Compiler<'a> {
             }
             _ => {}
         }
-        if let [
-            Event::Start(Tag::Paragraph),
-            Event::DisplayMath(tex),
-            Event::End(TagEnd::Paragraph),
-        ] = events
-            .iter()
-            .map(|(event, _)| event.clone())
-            .collect::<Vec<_>>()
-            .as_slice()
+        if events.len() == 3
+            && matches!(events[0].0, Event::Start(Tag::Paragraph))
+            && matches!(events[1].0, Event::DisplayMath(_))
+            && matches!(events[2].0, Event::End(TagEnd::Paragraph))
         {
+            let tex = crate::math_syntax::inner(text, &events[1].1, true);
             block.html = self.math(tex, true)?;
         } else {
             if matches!(events[0].0, Event::Start(Tag::HtmlBlock)) {
@@ -702,8 +704,9 @@ impl<'a> Compiler<'a> {
                         output.push(event.clone().into_static());
                     }
                 }
-                Event::InlineMath(tex) | Event::DisplayMath(tex) => {
+                Event::InlineMath(_) | Event::DisplayMath(_) => {
                     let display = matches!(event, Event::DisplayMath(_));
+                    let tex = crate::math_syntax::inner(text, range, display);
                     let mut svg = self.math(tex, display)?;
                     if !display {
                         if let Some((Event::Text(next), next_range)) = events.get(index) {
