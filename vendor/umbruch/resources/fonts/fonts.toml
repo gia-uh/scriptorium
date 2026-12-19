@@ -1,0 +1,304 @@
+# The embedded fonts: where each comes from, and how it is subset.
+# `cargo run --release --manifest-path tools/fontpack/Cargo.toml` rebuilds `resources/fonts/bundled`.
+# The order is the order in which the fonts are registered: the fonts registered first win ties in font matching.
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyreheros-regular.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyreheros-bold.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyreheros-italic.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyreheros-bolditalic.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyretermes-regular.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyretermes-bold.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyretermes-italic.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyretermes-bolditalic.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyrecursor-regular.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyrecursor-bold.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyrecursor-italic.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/tex-gyre.zip", "https://ctan.math.illinois.edu/fonts/tex-gyre.zip"]
+sha256 = "1773c470f9e388e087b68e3426e115af2cd236845a7e05ceb25b2a503409a7a3"
+member = "tex-gyre/opentype/texgyrecursor-bolditalic.otf"
+
+[[font]]
+urls = ["https://mirrors.ctan.org/fonts/lm-math.zip", "https://ctan.math.illinois.edu/fonts/lm-math.zip"]
+sha256 = "3d906317f27279af05eb095aa4db5e7f3f87312e69d672e8f8928b64adcd403c"
+member = "lm-math/opentype/latinmodern-math.otf"
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/stipub/stixfonts/37308d44583ef882dc8b544aaa2e80ac8c406ebf/fonts/static_ttf/STIXTwoMath-Regular.ttf"]
+sha256 = "2e0331951fd61efb60e4247db7e1b6b7f516f224987d6290c1d45437809a0977"
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoNaskhArabic/unhinted/ttf/NotoNaskhArabic-Regular.ttf"]
+sha256 = "c34fdbd98af4dbc45ca192a23d2eeb77032add83086f5fe32957d23b3f36b221"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoNaskhArabic/unhinted/ttf/NotoNaskhArabic-Bold.ttf"]
+sha256 = "380ac34b249d336e1a43c21053df440594e1e3db8f75fabd4d85b649ca1ea4c6"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansArabic/unhinted/ttf/NotoSansArabic-Regular.ttf"]
+sha256 = "bd86ca02f087d7f3c3788ba458fb6b73744c7639ed276b8d870dba6def6c40d0"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansArabic/unhinted/ttf/NotoSansArabic-Bold.ttf"]
+sha256 = "f4cb79f842a07d1bcf597879574358fb7010f73761396d1d0f2445dfedb4d2ca"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoNastaliqUrdu/unhinted/ttf/NotoNastaliqUrdu-Regular.ttf"]
+sha256 = "6decda3b03f6366dbd75e3a22544d248ca686b582f897fae8a7dc027302812e3"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansHebrew/unhinted/ttf/NotoSansHebrew-Regular.ttf"]
+sha256 = "04272f5600d0ec816d31d0df73b23aa8d3501ea359ebe820da31c11ffcf00853"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansHebrew/unhinted/ttf/NotoSansHebrew-Bold.ttf"]
+sha256 = "dfdb3056de1f4542b888c77a1a8a750548a802e271479f56e52152423b64dde8"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSerifHebrew/unhinted/ttf/NotoSerifHebrew-Regular.ttf"]
+sha256 = "193c639291b424c66c9074d2dfa21c985b5fbceda545603f8745ca1a9f8951cc"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSerifHebrew/unhinted/ttf/NotoSerifHebrew-Bold.ttf"]
+sha256 = "17d5d36e529ff991b99a90439b0d6b2e1a24ad3b125393063265f4acd5b545e7"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansSyriac/unhinted/ttf/NotoSansSyriac-Regular.ttf"]
+sha256 = "1ec0391c549b5e63e4f8d810b4485a64c5551445bfb2bdbf309ce8368bef9d4c"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansThaana/unhinted/ttf/NotoSansThaana-Regular.ttf"]
+sha256 = "7543935bdcef770c9d3dd54222651b29040e5ec82f3bc58542392b2c7a9cbd3c"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansDevanagari/unhinted/ttf/NotoSansDevanagari-Regular.ttf"]
+sha256 = "9c7d935139ea6a1e6ad9dbac4f6d27ece1e04bca8123c8888d00a0f9df4724cd"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansDevanagari/unhinted/ttf/NotoSansDevanagari-Bold.ttf"]
+sha256 = "ff2f76a23aad41e0608c2d7dbc4bacd247ff3bec78f0ec2a8fb106b561636e58"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansBengali/unhinted/ttf/NotoSansBengali-Regular.ttf"]
+sha256 = "5dceda02816fece18ea6796f474f5d3170f1d862f21b1e809cdc94b1caa4b6ec"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansBengali/unhinted/ttf/NotoSansBengali-Bold.ttf"]
+sha256 = "2fe8d779e0f19576d1fc11e39f9154b4326a17b693215017dd1f5a8898c3f2c3"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansGurmukhi/unhinted/ttf/NotoSansGurmukhi-Regular.ttf"]
+sha256 = "2454c944fda799d2861f11c03e492c453e33083dd1e8d99bd6baac8de71ad0f0"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansGurmukhi/unhinted/ttf/NotoSansGurmukhi-Bold.ttf"]
+sha256 = "d16804da302ecb2a7defe0502e65136870445fd88f9fddaef60b68d5f1ee7386"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansGujarati/unhinted/ttf/NotoSansGujarati-Regular.ttf"]
+sha256 = "18727143b8eadade0a59dca80959ef784bf8d55e07285d1b4096594dbf829f0a"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansGujarati/unhinted/ttf/NotoSansGujarati-Bold.ttf"]
+sha256 = "3ce0cf6e1d0bfe2ef5823772eeb2f25da28ec0c2c1d99c0fce529025723e61a1"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansOriya/unhinted/ttf/NotoSansOriya-Regular.ttf"]
+sha256 = "a16645d056017927406546aa78e4ce15e782fd8783467267b75450453d007415"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansTamil/unhinted/ttf/NotoSansTamil-Regular.ttf"]
+sha256 = "6634d9cc97a726e670df41281dd32b167a6b9b71f2036e19671ff08fdde0c292"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansTamil/unhinted/ttf/NotoSansTamil-Bold.ttf"]
+sha256 = "04a472e49fa83b387976756554fe179de631a950d79f652ebba14a39a44f5d71"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansTelugu/unhinted/ttf/NotoSansTelugu-Regular.ttf"]
+sha256 = "dcb86a5da09365a2d73d725e429403dca988e6d50c1b1d564579a25dbc18bd29"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansTelugu/unhinted/ttf/NotoSansTelugu-Bold.ttf"]
+sha256 = "44393b05a863057cc2cbfe86623fc20b906b00cf19a2ae9304cdd0f3608889db"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansKannada/unhinted/ttf/NotoSansKannada-Regular.ttf"]
+sha256 = "2870274619c2a4abe5d6b11fcb7c4a372eba765b6b7881d459b0eb0a609a68eb"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansKannada/unhinted/ttf/NotoSansKannada-Bold.ttf"]
+sha256 = "e989c72f6fec5a0b3366af5f90e3ce8b2b8a350fc5286c6374f0353937e513f5"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansMalayalam/unhinted/ttf/NotoSansMalayalam-Regular.ttf"]
+sha256 = "cc39bb1f7d63b582a2aec1abf2469a43b805a3523a27e0a0eee8cd32702541d5"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansMalayalam/unhinted/ttf/NotoSansMalayalam-Bold.ttf"]
+sha256 = "165d635d82b0eb0a04275b92b9334c1ece679b99f263727c24c7c92ebcab51e9"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansSinhala/unhinted/ttf/NotoSansSinhala-Regular.ttf"]
+sha256 = "46d5b54952a624e6e3981e0968aecc5464f3b1081131dd7a1fcd42fbf7966471"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansThai/unhinted/ttf/NotoSansThai-Regular.ttf"]
+sha256 = "d4303fe9c63ebb72759ca8b6d2040c8ae81689f7d08d7b91c656154382b49313"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansThai/unhinted/ttf/NotoSansThai-Bold.ttf"]
+sha256 = "5227602d7f9108252cfb7d75d6f7b2a26bdb2fc2fa89a702f9063758fb2f86c7"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansLao/unhinted/ttf/NotoSansLao-Regular.ttf"]
+sha256 = "d3976b0ac08702c54999ff42eae295d1597fd73b44e0c57d7f4917524e18afbe"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansKhmer/unhinted/ttf/NotoSansKhmer-Regular.ttf"]
+sha256 = "60c10dbfae33a44f1897cd939789bd173aedb7c7dc0a9af389a737e33cb7e548"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansMyanmar/unhinted/ttf/NotoSansMyanmar-Regular.ttf"]
+sha256 = "f4be6ef43871516d8347c5217a2033991b8ecda2dd1200007c2fb431a66d64db"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansGeorgian/unhinted/ttf/NotoSansGeorgian-Regular.ttf"]
+sha256 = "f4b229b126859725b75031dd8c051335d20c85e4eb6d525af28f3e83e471baa4"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansArmenian/unhinted/ttf/NotoSansArmenian-Regular.ttf"]
+sha256 = "73bde9f3c63aa5ed39236e8a2837224605210a98b54d65724676c0119fcaa24c"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansEthiopic/unhinted/ttf/NotoSansEthiopic-Regular.ttf"]
+sha256 = "86b9c07c049e68438388d00a34033fa28cabeef91b26e1bbed67512d360166d4"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansSymbols/unhinted/ttf/NotoSansSymbols-Regular.ttf"]
+sha256 = "6eea9cb4cd39269ea9f95ba5c2735f80ae74049dfc9e1a7c932a5cfc8f0c3030"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansSymbols2/unhinted/ttf/NotoSansSymbols2-Regular.ttf"]
+sha256 = "c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/notofonts.github.io/a8831931a4448acfd28a3a2f21b128146e83a3a4/fonts/NotoSansMath/unhinted/ttf/NotoSansMath-Regular.ttf"]
+sha256 = "b127e84699212b6b2ef50aff58e0ebebeec04ffe6db1b9eb9e209c8c3d97b4aa"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/googlefonts/noto-emoji/99701e07d3d1fe1bdbcdb14964547f0fd592966f/2D/fonts/Noto-COLRv1.ttf"]
+sha256 = "b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c"
+name = "NotoColorEmoji-COLRv1"
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTC/NotoSansCJK-Regular.ttc"]
+sha256 = "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a"
+keep = "cjk"
+face = 0
+core = false
+
+[[font]]
+urls = ["https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTC/NotoSansCJK-Bold.ttc"]
+sha256 = "faa5f3656a78b2e2d450d27fe8382c778bc2b6bb5ea29c986664a6a435056ceb"
+keep = "cjk"
+face = 0
+core = false
+
+[[font]]
+urls = ["https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip"]
+sha256 = "7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a"
+member = "dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"
+constant = "DEJAVU_REGULAR"
+
+[[font]]
+urls = ["https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip"]
+sha256 = "7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a"
+member = "dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Bold.ttf"
+constant = "DEJAVU_BOLD"

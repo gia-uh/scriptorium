@@ -1,0 +1,132 @@
+[package]
+name = "umbruch"
+version = "0.9.1"
+authors = ["Manuel Reinhardt"]
+edition = "2024"
+license = "MIT"
+description = "Typeset HTML with CSS (and MathML) into a PDF, with the paragraph and page breaking of TeX"
+repository = "https://github.com/manuel-rhdt/umbruch"
+readme = "README.md"
+keywords = ["html", "pdf", "css", "typesetting", "layout"]
+categories = ["text-processing"]
+# What a crates.io tarball does not need: the Noto fonts (11 MB; a package may be 10 MB), which are
+# only built in with the `embedded-fonts` feature that the crate does not enable by default, the
+# gallery, the reftest corpora and the sub-crates are separate (the latter are published crates of
+# their own).
+exclude = [
+    "/resources/fonts/bundled/Noto*",
+    "/tests",
+    "/gallery",
+    "/docs",
+    "/tools",
+    "/python",
+    "/svg",
+    "/umbruch_derive",
+    "/umbruch_paginate",
+    "/umbruch_wasm",
+    "/install.sh",
+    "/pyproject.toml",
+    # A PR-body draft that was committed by accident; not part of the crate.
+    "/pr0-body.md",
+]
+
+[dependencies]
+serde_json = "1.0.154"
+flate2 = "1"
+# Decodes WOFF and WOFF2 fonts to sfnt; its zlib is ours, with limits (see `layout::text::woff`)
+wuff = { version = "0.2", default-features = false, features = ["brotli"] }
+clap = { version = "4", features = ["derive"] }
+derive_more = { version = "2", features = ["full"] }
+fontdb = "0.24"
+html5ever = "0.40"
+xml5ever = "0.40"
+log = { version = "0.4.8", features = ["std", "max_level_trace", "release_max_level_trace"] }
+cssparser = "0.38"
+selectors = "0.41"
+specs = { version = "0.20", default-features = false, features = ["shred-derive", "specs-derive"] }
+umbruch_derive = { version = "0.1.0", path = "./umbruch_derive" }
+umbruch_paginate = { version = "0.1.0", path = "./umbruch_paginate" }
+rustc-hash = "2"
+hashbrown = { version = "0.17", default-features = false }
+lemon_pdf = "0.1"
+lemon_pdf_derive = "0.1"
+harfrust = "0.16"
+# Subsets the fonts for embedding into PDFs (`tools/fontpack` subsets the bundled fonts with skera).
+subsetter = { version = "0.2", default-features = false }
+read-fonts = "0.47"
+formel = "0.5.0"
+parking_lot = "0.12"
+thiserror = "2"
+env_logger = "0.11"
+cssparser-color = "0.6"
+precomputed-hash = "0.1"
+smallvec = "1.16.3"
+hyphenation = { version = "0.8.4", features = ["embed_all"] }
+unicode-bidi = "0.3"
+taffy = { version = "=0.16.1", default-features = false, features = ["std", "block_layout", "flexbox", "grid", "float_layout", "content_size", "calc", "detailed_layout_info"] }
+icu_segmenter = "2.4"
+unicode-script = "0.5.9"
+unicode-vo = "0.1"
+unicode-segmentation = "1.13.3"
+# The SVG parser: a fork of usvg 0.50. Its library is still named `usvg`, so the code reads
+# `usvg::…`; `package` names the crate it is published as.
+usvg = { package = "umbruch_usvg", version = "0.50.0", path = "svg" }
+png = "0.18.1"
+# GIF and WebP files are decoded (`crate::image`); the PNG and JPEG codecs are for the AnyRender painter.
+image = { version = "0.25", default-features = false, features = ["gif", "webp"] }
+anyrender = { version = "=0.15.1", optional = true }
+anyrender_vello_cpu = { version = "=0.19.0", optional = true, default-features = false }
+kurbo = { version = "0.13.1", optional = true }
+peniko = { version = "0.6", optional = true }
+unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji", "general-category"] }
+
+# Finding an installed font for characters that the fonts of `font-family` lack
+[target.'cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))'.dependencies]
+yeslogic-fontconfig-sys = { version = "6", optional = true }
+
+# The allocator of the static (musl) builds: musl's own malloc makes layout about 1.7x slower than
+# with glibc; with mimalloc the musl binary is as fast as the glibc one.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "0.1"
+
+[features]
+default = ["fontconfig", "png-output"]
+# Paint display lists with any AnyRender backend selected by the caller.
+anyrender = ["dep:anyrender", "image/png", "image/jpeg", "dep:kurbo", "dep:peniko"]
+# Experimental PNG output through the CPU renderer.
+png-output = ["anyrender", "dep:anyrender_vello_cpu"]
+# Ask fontconfig for the default generic families and for fallback fonts on Linux/BSD. Disable
+# for fully static (musl) builds, which can't link the system's fontconfig; installed fonts are
+# then found by scanning the font directories only.
+fontconfig = ["dep:yeslogic-fontconfig-sys"]
+# Build in the Noto fonts for the scripts that DejaVu Sans lacks (Arabic, Indic, South-East Asian,
+# ...), symbols, colour emoji and CJK: about 11 MB of the binary, mostly CJK. Without it the TeX
+# Gyre and math fonts and DejaVu Sans are still built in; text in the other scripts then needs
+# fonts that are installed or that the document brings with `@font-face`.
+embedded-fonts = []
+
+[dev-dependencies]
+formel = { version = "0.5.0", features = ["mathml_parser"] }
+skera = "0.10"
+assert_cmd = "2"
+predicates = "3"
+quickcheck = "1"
+quickcheck_macros = "1"
+
+# The tests spawn the debug `umbruch` binary thousands of times (tests/wpt_reftest/): unoptimized
+# it is about 3.5x slower per document, and the whole reftest suite 4x.
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 16
+
+# The binaries of the releases (.github/workflows/release.yml: `cargo build --profile dist`): fat LTO
+# with one codegen unit, which makes the smallest and fastest binary and a slow build. The
+# release profile above is for everything else.
+[profile.dist]
+inherits = "release"
+lto = true
+codegen-units = 1

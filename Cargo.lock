@@ -2593,7 +2593,6 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "umbruch"
 version = "0.9.1"
-source = "git+https://github.com/manuel-rhdt/umbruch?rev=834af439f219a81342b7b5bfd6cc98b4c6f53229#834af439f219a81342b7b5bfd6cc98b4c6f53229"
 dependencies = [
  "clap",
  "cssparser",
@@ -2641,7 +2640,6 @@ dependencies = [
 [[package]]
 name = "umbruch_derive"
 version = "0.1.0"
-source = "git+https://github.com/manuel-rhdt/umbruch?rev=834af439f219a81342b7b5bfd6cc98b4c6f53229#834af439f219a81342b7b5bfd6cc98b4c6f53229"
 dependencies = [
  "Inflector",
  "proc-macro2",
@@ -2652,7 +2650,6 @@ dependencies = [
 [[package]]
 name = "umbruch_paginate"
 version = "0.1.0"
-source = "git+https://github.com/manuel-rhdt/umbruch?rev=834af439f219a81342b7b5bfd6cc98b4c6f53229#834af439f219a81342b7b5bfd6cc98b4c6f53229"
 dependencies = [
  "hashbrown 0.17.2",
  "rustc-hash",
@@ -2661,7 +2658,6 @@ dependencies = [
 [[package]]
 name = "umbruch_usvg"
 version = "0.50.0"
-source = "git+https://github.com/manuel-rhdt/umbruch?rev=834af439f219a81342b7b5bfd6cc98b4c6f53229#834af439f219a81342b7b5bfd6cc98b4c6f53229"
 dependencies = [
  "data-url",
  "flate2",

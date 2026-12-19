@@ -65,39 +65,60 @@ def main(evidence):
             ["cargo", "metadata", "--locked", "--format-version", "1"],
             cwd=repo, log=root / "cargo-metadata.json",
         ))
-        (renderer,) = [item for item in graph["packages"] if item["name"] == "umbruch"]
-        assert renderer["source"].endswith("#834af439f219a81342b7b5bfd6cc98b4c6f53229")
-        fonts = "resources/fonts/bundled"
-        renderer_source = Path(renderer["manifest_path"]).parent
-        # The pinned renderer's package file filters omit its embedded font
-        # directory. Copy the exact Git blobs into the ephemeral vendor source.
-        pinned_fonts = subprocess.check_output(
-            ["git", "-C", str(renderer_source), "archive", "HEAD", fonts],
-            cwd=root,
-        )
-        import io
-        with tarfile.open(fileobj=io.BytesIO(pinned_fonts), mode="r:") as stream:
-            stream.extractall(vendor / "umbruch-0.9.1", filter="data")
-
-        # Cargo normalizes Git dependencies to registry entries in a .crate.
-        # Supply the exact pinned renderer source in the isolated local index.
-        for package in (
-            "umbruch-0.9.1", "umbruch_derive-0.1.0",
-            "umbruch_paginate-0.1.0", "umbruch_usvg-0.50.0",
-        ):
-            metadata = vendor / package / ".cargo-checksum.json"
-            contents = json.loads(metadata.read_text(encoding="utf-8"))
-            assert contents["package"] is None, package
-            if package == "umbruch-0.9.1":
-                for file in (metadata.parent / fonts).rglob("*"):
-                    if file.is_file():
-                        relative = file.relative_to(metadata.parent).as_posix()
-                        assert sha(file) == sha(renderer_source / relative), relative
-                        contents["files"][relative] = sha(file)
-            contents["package"] = hashlib.sha256(
-                json.dumps(contents["files"], sort_keys=True, separators=(",", ":")).encode()
+        local_sources = {
+            item["name"]: item
+            for item in graph["packages"]
+            if item["name"] in (
+                "umbruch", "umbruch_derive", "umbruch_paginate", "umbruch_usvg"
+            )
+        }
+        assert set(local_sources) == {
+            "umbruch", "umbruch_derive", "umbruch_paginate", "umbruch_usvg"
+        }
+        renderer_source = Path(local_sources["umbruch"]["manifest_path"]).parent.resolve()
+        assert renderer_source == (repo / "vendor" / "umbruch").resolve()
+        for name, item in local_sources.items():
+            assert item.get("source") is None, name
+            source = Path(item["manifest_path"]).parent
+            target = vendor / f"{name}-{item['version']}"
+            if target.exists():
+                shutil.rmtree(target)
+            nested = {"umbruch_derive", "umbruch_paginate", "svg"}
+            is_main = name == "umbruch"
+            shutil.copytree(
+                source, target,
+                ignore=lambda directory, names, main=is_main: (
+                    [entry for entry in names if entry in nested]
+                    if main and Path(directory).resolve() == renderer_source
+                    else []
+                ),
+            )
+            if is_main:
+                # Cargo packaging strips local path keys from registry dependencies.
+                manifest = (target / "Cargo.toml").read_text(encoding="utf-8")
+                for suffix in [
+                    ", path = \"./umbruch_derive\"",
+                    ", path = \"./umbruch_paginate\"",
+                    ', path = "svg"',
+                ]:
+                    assert suffix in manifest, suffix
+                    manifest = manifest.replace(suffix, "")
+                (target / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            files = {
+                file.relative_to(target).as_posix(): sha(file)
+                for file in target.rglob("*")
+                if file.is_file() and file.name != ".cargo-checksum.json"
+            }
+            checksum = hashlib.sha256(
+                json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()
-            metadata.write_text(json.dumps(contents, sort_keys=True), encoding="utf-8")
+            (target / ".cargo-checksum.json").write_text(
+                json.dumps({"files": files, "package": checksum}, sort_keys=True),
+                encoding="utf-8",
+            )
+
+        # Cargo normalizes path dependencies to registry entries in a .crate.
+        # Supply the local renderer source in the isolated local index.
 
         env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"), CARGO_INCREMENTAL="0")
         for package in ("scriptorium-core", "scriptorium-pdf", "scriptorium-cli"):

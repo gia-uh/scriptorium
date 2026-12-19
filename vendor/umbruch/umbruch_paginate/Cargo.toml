@@ -1,0 +1,15 @@
+[package]
+name = "umbruch_paginate"
+version = "0.1.0"
+authors = ["Manuel Reinhardt <manuel.rhdt@gmail.com>"]
+edition = "2024"
+license = "MIT"
+description = "Page breaking for the Umbruch layout engine: the pagination objective and its solver. Not meant to be used on its own."
+repository = "https://github.com/manuel-rhdt/umbruch"
+keywords = ["html", "pdf", "pagination", "layout"]
+categories = ["text-processing"]
+include = ["/src/**", "/tests/**"]
+
+[dependencies]
+rustc-hash = "2"
+hashbrown = { version = "0.17", default-features = false }

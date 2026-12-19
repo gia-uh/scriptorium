@@ -543,3 +543,129 @@ fn compacts_only_the_theme_title_gap_when_it_prevents_fixed_frame_overflow() {
         );
     }
 }
+
+#[test]
+fn mixed_script_fallback_keeps_the_selected_face() {
+    use std::collections::HashMap;
+
+    let root = tempfile::tempdir().unwrap();
+    let font = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../themes/base/assets/fonts/serif-400.woff2");
+    fs::copy(&font, root.path().join("serif.woff2")).unwrap();
+    let html = r#"<!doctype html><meta charset="utf-8"><title>Fallback</title>
+        <style>
+        @font-face { font-family: Selected; font-weight: 400; font-style: normal; src: url(/serif.woff2) format("woff2"); }
+        body { font-family: Selected, serif; }
+        </style>
+        <p>CONTROL The surrounding letters use the selected body family.</p>
+        <p>MIXED The surrounding letters use the selected body family alongside these symbols √ ⇑ ∑ ⁴.</p>
+        <p>ADVERSE pre⇑post and one⁴two stay selected.</p>
+        <p>SEPARATE The surrounding letters use the selected body family alongside these symbols <span style="font-family: monospace">√ ⇑ ∑ ⁴</span>.</p>
+        <p>SHAPE office affine ffi flow stays selected.</p>
+        <p>BIDI before office بعد and after.</p>
+        <p>COMBINING e&#x0301; a&#x0308; and n&#x0303; stay selected.</p>"#;
+    let pdf = root.path().join("fallback.pdf");
+    save(input(root.path(), html), &pdf);
+    let xml = inspect("pdftohtml", &["-xml", "-i", "-stdout"], &pdf, false);
+    let text = inspect("pdftotext", &[], &pdf, true);
+    let attr = |line: &str, name: &str| -> Option<String> {
+        let key = format!("{name}=\"");
+        let start = line.find(&key)? + key.len();
+        let end = start + line[start..].find('"')?;
+        Some(line[start..end].to_string())
+    };
+    let mut fonts = HashMap::new();
+    for line in xml.lines().filter(|line| line.contains("<fontspec ")) {
+        if let (Some(id), Some(family)) = (attr(line, "id"), attr(line, "family")) {
+            fonts.insert(id, family);
+        }
+    }
+    let family_of = |prefix: &str| -> String {
+        for line in xml.lines().filter(|line| line.contains("<text ")) {
+            let start = line.find('>').unwrap() + 1;
+            let end = line.find("</text>").unwrap();
+            let content = &line[start..end];
+            if content.starts_with(prefix) {
+                let font = attr(line, "font").unwrap();
+                return fonts.get(&font).unwrap().clone();
+            }
+        }
+        panic!("no text starts with {prefix:?} in {xml}");
+    };
+    for prefix in [
+        "CONTROL ",
+        "MIXED ",
+        "ADVERSE ",
+        "SEPARATE ",
+        "SHAPE ",
+        "BIDI ",
+        "COMBINING ",
+    ] {
+        let family = family_of(prefix);
+        assert!(
+            family.contains("SourceSerif4"),
+            "{prefix:?}: {family}\n{xml}"
+        );
+    }
+    let selected_after_symbol = xml
+        .lines()
+        .filter(|line| line.contains("<text "))
+        .any(|line| {
+            let start = line.find('>').unwrap() + 1;
+            let end = line.find("</text>").unwrap();
+            let content = &line[start..end];
+            content.contains("post and one")
+                && fonts
+                    .get(&attr(line, "font").unwrap())
+                    .unwrap()
+                    .contains("SourceSerif4")
+        });
+    assert!(selected_after_symbol, "{xml}");
+    let mut symbol_families = Vec::new();
+    let mut arabic_families = Vec::new();
+    for line in xml.lines().filter(|line| line.contains("<text ")) {
+        let start = line.find('>').unwrap() + 1;
+        let end = line.find("</text>").unwrap();
+        let content = &line[start..end];
+        let family = fonts.get(&attr(line, "font").unwrap()).unwrap().clone();
+        if content.trim() == "⇑" {
+            symbol_families.push(family.clone());
+        }
+        if content
+            .chars()
+            .any(|ch| ('\u{0600}'..='\u{06ff}').contains(&ch))
+        {
+            arabic_families.push(family);
+        }
+    }
+    assert!(!symbol_families.is_empty(), "{xml}");
+    assert!(
+        symbol_families
+            .iter()
+            .all(|family| !family.contains("SourceSerif4")),
+        "{xml}"
+    );
+    assert!(!arabic_families.is_empty(), "{xml}");
+    assert!(
+        arabic_families
+            .iter()
+            .all(|family| !family.contains("SourceSerif4")),
+        "{xml}"
+    );
+    for expected in [
+        "CONTROL The surrounding letters use the selected body family.",
+        "SHAPE office affine ffi flow stays selected.",
+        "COMBINING",
+        "stay selected.",
+    ] {
+        assert!(
+            text.contains(expected),
+            "{expected:?} missing from {text:?}"
+        );
+    }
+    assert!(text.contains("after."), "{text:?}");
+    assert!(
+        text.contains('√') && text.contains('⇑') && text.contains('∑') && text.contains('⁴'),
+        "{text:?}"
+    );
+}

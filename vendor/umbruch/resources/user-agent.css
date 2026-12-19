@@ -1,0 +1,568 @@
+/* The Contents of this file are based on 
+ * https://www.w3.org/TR/html5/rendering.html
+ */
+
+/* The size of the page is the size of the device (A4 by default, see `LayoutOptions::page`) unless
+ * `size` says otherwise. */
+@page {
+  margin: 2.5cm;
+}
+
+/* Bidirectional text
+ * (https://html.spec.whatwg.org/multipage/rendering.html#bidi-rendering). `dir="auto"` uses
+ * `unicode-bidi: plaintext`, which takes the direction from the text. */
+[dir="ltr"] {
+  direction: ltr;
+}
+[dir="rtl"] {
+  direction: rtl;
+}
+[dir],
+bdi {
+  unicode-bidi: isolate;
+}
+[dir="auto"],
+bdi:not([dir]) {
+  unicode-bidi: plaintext;
+}
+bdo,
+bdo[dir] {
+  unicode-bidi: isolate-override;
+}
+
+[hidden],
+area,
+base,
+basefont,
+datalist,
+head,
+link,
+meta,
+noembed,
+noframes,
+param,
+rp,
+script,
+source,
+style,
+template,
+track,
+title {
+  display: none;
+}
+
+embed[hidden] {
+  display: inline;
+}
+
+html {
+  font-family: sans-serif;
+}
+
+html,
+body {
+  display: block;
+}
+
+br {
+  -umbruch-line-break: force;
+}
+
+address,
+blockquote,
+center,
+div,
+figure,
+figcaption,
+footer,
+form,
+header,
+hr,
+legend,
+listing,
+main,
+p,
+plaintext,
+pre,
+xmp {
+  display: block;
+}
+
+blockquote,
+figure,
+listing,
+p,
+plaintext,
+pre,
+xmp {
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+
+blockquote,
+figure {
+  margin-left: 40px;
+  margin-right: 40px;
+}
+
+address {
+  font-style: italic;
+}
+
+/* A horizontal rule is a 1px border at the top and bottom of an empty box, which abut and read as
+ * a 2px line. https://html.spec.whatwg.org/multipage/rendering.html#the-hr-element-2 */
+hr {
+  border-color: #808080;
+  border-style: solid;
+  border-width: 1px 0;
+  margin-top: 0.5em;
+  margin-bottom: 0.5em;
+}
+
+/* Form controls are drawn as small boxes that keep their text on a line of its own. */
+input,
+select,
+textarea,
+button {
+  display: inline-block;
+  background: #f0f0f0;
+  border-color: #767676;
+  border-style: solid;
+  border-width: 1px;
+  padding: 1px 4px;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  background: transparent;
+  border-style: none;
+  padding: 0 2px;
+}
+
+input[type="hidden"] {
+  display: none;
+}
+
+/* `<details>` collapses its content into the summary; without scripting there is nothing to
+ * toggle, so the summary and the content are both blocks. */
+details,
+summary {
+  display: block;
+}
+
+dir,
+dd,
+dl,
+dt,
+menu,
+ol,
+ul {
+  display: block;
+}
+li {
+  display: list-item;
+}
+dir,
+menu,
+ol,
+ul {
+  margin-top: 1em;
+  margin-bottom: 1em;
+  padding-left: 40px;
+}
+dl {
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+dd {
+  margin-left: 40px;
+}
+ul ul,
+ul ol,
+ol ul,
+ol ol {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+ul,
+dir,
+menu {
+  list-style-type: disc;
+}
+ol {
+  list-style-type: decimal;
+}
+ul ul,
+ol ul {
+  list-style-type: circle;
+}
+ul ul ul,
+ul ol ul,
+ol ul ul,
+ol ol ul {
+  list-style-type: square;
+}
+listing,
+plaintext,
+pre,
+xmp {
+  font-family: monospace;
+  white-space: pre;
+}
+
+/* Phrasing Content */
+
+cite,
+dfn,
+em,
+i,
+var {
+  font-style: italic;
+}
+b,
+strong {
+  font-weight: bold;
+}
+code,
+kbd,
+samp,
+tt {
+  font-family: monospace;
+}
+big {
+  font-size: larger;
+}
+small {
+  font-size: smaller;
+}
+
+sub {
+  vertical-align: sub;
+}
+sup {
+  vertical-align: super;
+}
+sub,
+sup {
+  line-height: normal;
+  font-size: smaller;
+}
+
+/* Ruby layout is unsupported.
+ruby {
+  display: ruby;
+}
+rt {
+  display: ruby-text;
+}
+*/
+
+:link {
+  color: #0000ee;
+}
+:visited {
+  color: #551a8b;
+}
+:link:active,
+:visited:active {
+  color: #ff0000;
+}
+:link,
+:visited {
+  text-decoration: underline;
+  /* cursor: pointer; */
+}
+/* Cursor and outline properties are unsupported.
+a:link[rel~="help"],
+a:visited[rel~="help"],
+area:link[rel~="help"],
+area:visited[rel~="help"] {
+  cursor: help;
+}
+
+:focus {
+  outline: auto;
+}
+*/
+
+progress,
+meter {
+  display: inline-block;
+  width: 10em;
+  height: 1em;
+  vertical-align: -0.2em;
+  border: 1px solid #999;
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+
+mark {
+  background: yellow;
+  color: black;
+} /* this color is just a suggestion and can be changed based on implementation feedback */
+
+abbr[title],
+acronym[title] {
+  text-decoration: dotted underline;
+}
+ins,
+u {
+  text-decoration: underline;
+}
+del,
+s,
+strike {
+  text-decoration: line-through;
+}
+blink {
+  text-decoration: blink;
+}
+
+q::before {
+  content: open-quote;
+}
+q::after {
+  content: close-quote;
+}
+
+nobr {
+  white-space: nowrap;
+}
+nobr wbr {
+  white-space: normal;
+}
+
+/* Sections and Headings  */
+
+article,
+aside,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+hgroup,
+nav,
+section {
+  display: block;
+}
+
+/* the outline (bookmarks) of the PDF: the headings, with their ARIA levels */
+h1 { bookmark-level: 1; }
+h2 { bookmark-level: 2; }
+h3 { bookmark-level: 3; }
+h4 { bookmark-level: 4; }
+h5 { bookmark-level: 5; }
+h6 { bookmark-level: 6; }
+[role="heading"][aria-level="1"] { bookmark-level: 1; }
+[role="heading"][aria-level="2"] { bookmark-level: 2; }
+[role="heading"][aria-level="3"] { bookmark-level: 3; }
+[role="heading"][aria-level="4"] { bookmark-level: 4; }
+[role="heading"][aria-level="5"] { bookmark-level: 5; }
+[role="heading"][aria-level="6"] { bookmark-level: 6; }
+
+h1 {
+  margin-top: 0.67em;
+  margin-bottom: 0.67em;
+  font-size: 2em;
+  font-weight: bold;
+}
+h2 {
+  margin-top: 0.83em;
+  margin-bottom: 0.83em;
+  font-size: 1.5em;
+  font-weight: bold;
+}
+h3 {
+  margin-top: 1em;
+  margin-bottom: 1em;
+  font-size: 1.17em;
+  font-weight: bold;
+}
+h4 {
+  margin-top: 1.33em;
+  margin-bottom: 1.33em;
+  font-size: 1em;
+  font-weight: bold;
+}
+h5 {
+  margin-top: 1.67em;
+  margin-bottom: 1.67em;
+  font-size: 0.83em;
+  font-weight: bold;
+}
+h6 {
+  margin-top: 2.33em;
+  margin-bottom: 2.33em;
+  font-size: 0.67em;
+  font-weight: bold;
+}
+
+/* Tables */
+
+table {
+  box-sizing: border-box;
+  display: table;
+  border-spacing: 2px;
+}
+
+caption {
+  display: table-caption;
+  text-align: center;
+}
+
+colgroup {
+  display: table-column-group;
+}
+
+col {
+  display: table-column;
+}
+
+thead {
+  display: table-header-group;
+}
+
+tbody {
+  display: table-row-group;
+}
+
+tfoot {
+  display: table-footer-group;
+}
+
+tr {
+  display: table-row;
+}
+
+td,
+th {
+  display: table-cell;
+  padding: 1px;
+}
+
+td[nowrap],
+th[nowrap] {
+  white-space: nowrap;
+}
+
+/* The content of a cell is in the middle of it, unless the author says otherwise. */
+thead,
+tbody,
+tfoot,
+table > tr {
+  vertical-align: middle;
+}
+
+tr,
+td,
+th {
+  vertical-align: inherit;
+}
+
+th {
+  font-weight: bold;
+}
+
+/* An image is a replaced box on the line; its baseline is its bottom margin edge. */
+img {
+  display: inline-block;
+}
+
+math {
+  font-family: "STIX Two Math", "Latin Modern Math";
+  line-height: normal;
+  math-depth: 0;
+  math-style: compact;
+}
+
+/* Font size follows the script level (see `font-size: math`). */
+math, math * {
+  font-size: math;
+}
+
+/* Script level changes, after MathML Core's user agent stylesheet. */
+mfrac > * {
+  math-depth: auto-add;
+  math-style: compact;
+}
+msub > :not(:first-child),
+msup > :not(:first-child),
+msubsup > :not(:first-child),
+mmultiscripts > :not(:first-child) {
+  math-depth: add(1);
+  math-style: compact;
+}
+mroot > :not(:first-child) {
+  math-depth: add(2);
+  math-style: compact;
+}
+munder > :nth-child(2),
+mover > :nth-child(2),
+munderover > :nth-child(2),
+munderover > :nth-child(3) {
+  math-style: compact;
+}
+/* Use Formel's effective accent flags, including embellished and implicit accents. */
+mover:not(:-umbruch-accent) > :nth-child(2),
+munderover:not(:-umbruch-accent) > :nth-child(3),
+munder:not(:-umbruch-accentunder) > :nth-child(2),
+munderover:not(:-umbruch-accentunder) > :nth-child(2) {
+  math-depth: add(1);
+}
+
+/* Cramped ("compact") style: denominators, subscripts, radicands and accented bases. */
+mfrac > :nth-child(2),
+msub > :nth-child(2),
+msubsup > :nth-child(2),
+msqrt > *,
+mroot > :first-child,
+mover:-umbruch-accent > :first-child,
+munderover:-umbruch-accent > :first-child {
+  math-shift: compact;
+}
+/* <mmultiscripts>: base, then (subscript, superscript) pairs before and after <mprescripts/>. */
+mmultiscripts > :nth-child(even):not(mprescripts, mprescripts ~ *),
+mmultiscripts > mprescripts ~ :nth-child(odd) {
+  math-shift: compact;
+}
+
+mtable {
+  math-style: compact;
+}
+
+math[display="inline" i] {
+  math-style: compact;
+  display: inline;
+}
+
+math[display="block" i] {
+  math-style: normal;
+  margin-left: auto;
+  margin-right: auto;
+  display: block;
+}
+math annotation, math annotation-xml {
+  display: none;
+}
+math mo[stretchy="true"], math mstyle[stretchy="true"] mo {
+  -umbruch-operator-is-stretchy: true;
+}
+math mo[stretchy="false"], math mstyle[stretchy="false"] mo {
+  -umbruch-operator-is-stretchy: false;
+}
+
+iframe {
+  border: 2px inset;
+}
+
+::footnote-call {
+  content: counter(footnote);
+  font-size: 75%;
+  vertical-align: super;
+}
+
+::footnote-marker {
+  content: counter(footnote) ". ";
+}

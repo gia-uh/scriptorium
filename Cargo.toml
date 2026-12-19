@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/scriptorium-core", "crates/scriptorium-pdf", "crates/scriptorium"]
-exclude = ["examples/pdf-consumer"]
+exclude = ["examples/pdf-consumer", "vendor/umbruch"]
 resolver = "3"
 
 [workspace.package]
