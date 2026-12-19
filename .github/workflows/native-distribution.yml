@@ -1,0 +1,217 @@
+name: native distribution
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  archives:
+    name: dist archive (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            extension: tar.xz
+            tool_sha256: 7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            extension: tar.xz
+            tool_sha256: d1eec30e63eed23e5a5bd48fe96eae314799811bffca254ec1d2264638ba1890
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            extension: zip
+            tool_sha256: 7bb53fbc998321f77a3bbb044084a52747c8ed041cf6d6a604802aa57b9c80c6
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      TARGET: ${{ matrix.target }}
+      DIST_EXTENSION: ${{ matrix.extension }}
+      DIST_SHA256: ${{ matrix.tool_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Record build environment
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD
+          rustc -Vv
+          python -m platform
+      - name: Build archives and generate installer templates
+        id: distribution-build
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="cargo-dist-$TARGET.$DIST_EXTENSION"
+          mkdir "$RUNNER_TEMP/dist-tool"
+          tool_dir=$(cd "$RUNNER_TEMP/dist-tool" && pwd)
+          curl -fsSL "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/$asset" -o "$tool_dir/$asset"
+          python -c 'import hashlib, pathlib, sys; assert hashlib.file_digest(pathlib.Path(sys.argv[1]).open("rb"), "sha256").hexdigest() == sys.argv[2]' "$tool_dir/$asset" "$DIST_SHA256"
+          if test "$DIST_EXTENSION" = zip; then
+            python -m zipfile -e "$tool_dir/$asset" "$tool_dir"
+          else
+            tar -xf "$tool_dir/$asset" -C "$tool_dir"
+          fi
+          dist=$(find "$tool_dir" -type f \( -name dist -o -name dist.exe \) -print -quit)
+          test -n "$dist"
+          printf 'DIST_TOOL=%s\n' "$dist" >> "$GITHUB_ENV"
+          "$dist" --version
+          mkdir -p target/distrib
+          "$dist" build --artifacts local --target "$TARGET" --output-format json \
+            > "$RUNNER_TEMP/local-dist-manifest.json"
+          cp "$RUNNER_TEMP/local-dist-manifest.json" "target/distrib/$TARGET-dist-manifest.json"
+          "$dist" build --artifacts global
+      - name: Add ownership receipts to the generated installers
+        run: python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
+      - name: Exercise the unpacked CLI
+        run: python crates/scriptorium/tests/dist-archive.py target/distrib ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dist-${{ matrix.target }}
+          path: |
+            target/distrib/*.tar.gz
+            target/distrib/*.zip
+            target/distrib/*.sha256
+            target/distrib/*-dist-manifest.json
+            target/distrib/*installer.*
+            target/distrib/scriptorium.rb
+          retention-days: 7
+
+      - name: Install the staged-test signature dependency
+        id: staging-dependencies
+        if: always() && steps.distribution-build.outcome == 'success'
+        run: python -m pip install cryptography==46.0.5
+      - name: Exercise signed staging through the generated installers
+        if: always() && steps.staging-dependencies.outcome == 'success'
+        shell: bash
+        run: python crates/scriptorium/tests/dist-update.py "$DIST_TOOL" "$TARGET" "$RUNNER_TEMP/staging-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-staging-${{ matrix.target }}
+          path: ${{ runner.temp }}/staging-evidence/
+          retention-days: 7
+
+  cargo-package:
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_BUILD_JOBS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python crates/scriptorium/tests/dist-cargo.py "$RUNNER_TEMP/cargo-package"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cargo-local-package
+          path: ${{ runner.temp }}/cargo-package/
+          retention-days: 7
+
+  linux-offline:
+    needs: archives
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["22.04", "24.04", "26.04"]
+    runs-on: ubuntu-${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/dist-archive
+      - name: Run the Jammy-built executable in a clean offline runtime
+        run: |
+          bash crates/scriptorium/tests/dist-linux-offline.sh \
+            "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" \
+            "${{ matrix.version }}"
+
+      - if: matrix.version == '24.04'
+        uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - if: matrix.version == '24.04'
+        uses: astral-sh/setup-uv@v5
+        with: { python-version: "3.12" }
+      - name: Replay the pinned public examples with the archived CLI
+        if: matrix.version == '24.04'
+        run: |
+          sudo apt-get update && sudo apt-get install -y poppler-utils
+          bash crates/scriptorium/tests/dist-smoke.sh \
+            "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" \
+            --migrate "$RUNNER_TEMP/native-public-smoke"
+      - uses: actions/upload-artifact@v4
+        if: matrix.version == '24.04'
+        with:
+          name: native-public-smoke
+          path: ${{ runner.temp }}/native-public-smoke/
+          retention-days: 7
+
+  combined-installers:
+    needs: archives
+    if: always()
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: ${{ runner.temp }}/native-archives
+      - name: Generate installers from all three native build manifests
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu.tar.xz"
+          curl -fsSL "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-x86_64-unknown-linux-gnu.tar.xz" -o "$tool"
+          printf '%s  %s\n' 7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5 "$tool" | sha256sum --strict -c -
+          tar -xf "$tool" -C "$RUNNER_TEMP"
+          mkdir -p target/distrib
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            source="$RUNNER_TEMP/native-archives/dist-$target"
+            extension=tar.gz
+            if test "$target" = x86_64-pc-windows-msvc; then extension=zip; fi
+            archive="scriptorium-cli-$target.$extension"
+            expected=$(awk 'NF { print $1; exit }' "$source/$archive.sha256")
+            test "${#expected}" = 64
+            printf '%s  %s\n' "$expected" "$source/$archive" | sha256sum --strict -c -
+            cp "$source/$target-dist-manifest.json" target/distrib/
+            cp "$source/$archive.sha256" target/distrib/
+          done
+          "$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu/dist" build --artifacts global
+          python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
+          sh -n target/distrib/scriptorium-cli-installer.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined-installers
+          path: |
+            target/distrib/scriptorium-cli-installer.sh
+            target/distrib/scriptorium-cli-installer.ps1
+            target/distrib/scriptorium.rb
+            target/distrib/sha256.sum
+          retention-days: 7

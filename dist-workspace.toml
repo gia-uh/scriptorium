@@ -1,0 +1,17 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+installers = ["shell", "powershell", "homebrew"]
+formula = "scriptorium"
+install-updater = false
+install-path = "~/.scriptorium/bin"
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+unix-archive = ".tar.gz"
+windows-archive = ".zip"
+checksum = "sha256"
+include = ["LICENSE", "THIRD-PARTY-NOTICES.txt"]
+hosting = ["github"]
+source-tarball = false
+msvc-crt-static = true

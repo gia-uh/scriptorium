@@ -1,0 +1,3 @@
+extends: book
+components:
+  callout: {keep_together: false}

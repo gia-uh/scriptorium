@@ -1,0 +1,3 @@
+@font-face { font-family: Fixture Code; src: url(fonts/test.ttf) }
+.sample { color: #ff0000; font-family: Fixture Code; font-size: 16px }
+.mark { background: url(art/mark.png) no-repeat; background-size: 30px 30px }

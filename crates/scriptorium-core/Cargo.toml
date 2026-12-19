@@ -1,0 +1,30 @@
+[package]
+name = "scriptorium-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64 = "=0.22.1"
+flate2 = "1.1"
+image = { version = "0.25.10", default-features = false, features = ["gif", "webp"] }
+png = "0.18.1"
+zune-core = "0.5.5"
+zune-jpeg = "0.5.17"
+libwebp-sys = { version = "0.9.6", default-features = false, features = ["std"] }
+html5gum = { version = "=0.8.4", default-features = false }
+pulldown-cmark = { version = "=0.13.4", default-features = false, features = ["html"] }
+regex = "1.12"
+rquickjs = "=0.11.0"
+roxmltree = "=0.21.3"
+serde_yaml = "=0.9.34"
+syntect = { version = "=5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy", "html"] }
+tar = "0.4"
+url = "2.5"
+serde_json = "1.0"
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
