@@ -211,16 +211,27 @@ pub fn render_with_page_count(input: PrintInput) -> Result<(PdfOutput, usize), R
                 slide_fit::smaller_svgs(&document, &layout, &overflows)?
             {
                 let mut candidate = engine.layout(&adjusted, &options.layout)?;
-                let remaining = slide_fit::overflows(&candidate)?;
-                if remaining.iter().all(|item| {
-                    !fitted.contains(&item.number)
-                        && overflows
-                            .iter()
-                            .any(|original| original.number == item.number)
-                }) && candidate.print_pages().pages.len() == layout.print_pages().pages.len()
+                if let Some(remaining) =
+                    slide_fit::verified_overflows(&mut layout, &mut candidate, &overflows, &fitted)?
                 {
+                    document = adjusted;
                     layout = candidate;
                     overflows = remaining;
+                }
+            }
+            for number in slide_fit::compact_title_numbers(&document, &layout, &overflows)? {
+                if let Some(adjusted) = slide_fit::compact_title(&document, number)? {
+                    let mut candidate = engine.layout(&adjusted, &options.layout)?;
+                    if let Some(remaining) = slide_fit::verified_overflows(
+                        &mut layout,
+                        &mut candidate,
+                        &overflows,
+                        &[number],
+                    )? {
+                        document = adjusted;
+                        layout = candidate;
+                        overflows = remaining;
+                    }
                 }
             }
             let overflow = overflows.into_iter().map(|item| format!(

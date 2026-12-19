@@ -3,11 +3,13 @@ use std::fs;
 use std::path::Path;
 
 use html5ever::tendril::TendrilSink;
+use html5ever::{Attribute, QualName, ns};
 use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
 use umbruch::engine::{Document, Error, LayoutResult};
 use umbruch::layout::query::QueryOptions;
 
 const EDGE_TOLERANCE: f64 = 0.5;
+const COMPACT_TITLE: &str = "data-compact-slide-title";
 
 pub(super) struct Overflow {
     pub number: usize,
@@ -142,6 +144,80 @@ pub(super) fn smaller_svgs(
     if fitted.is_empty() {
         return Ok(None);
     }
+    Ok(Some((with_dom(document, &dom)?, fitted)))
+}
+
+pub(super) fn verified_overflows(
+    layout: &mut LayoutResult,
+    candidate: &mut LayoutResult,
+    before: &[Overflow],
+    fitted: &[usize],
+) -> Result<Option<Vec<Overflow>>, Error> {
+    let remaining = overflows(candidate)?;
+    let fits = remaining.iter().all(|item| {
+        !fitted.contains(&item.number)
+            && before.iter().any(|original| original.number == item.number)
+    }) && candidate.print_pages().pages.len() == layout.print_pages().pages.len();
+    Ok(fits.then_some(remaining))
+}
+
+/// Let a theme opt in to compact title spacing without overriding authored CSS.
+pub(super) fn compact_title_numbers(
+    document: &Document,
+    layout: &LayoutResult,
+    overflows: &[Overflow],
+) -> Result<Vec<usize>, Error> {
+    let mut numbers = Vec::new();
+    if document.source.contains(COMPACT_TITLE) {
+        for overflow in overflows.iter().filter(|item| item.excess_height.is_some()) {
+            let titles = layout.query(
+                &format!(
+                    ".slide.content > [data-fixed-frame='{}'] h2",
+                    overflow.number
+                ),
+                &QueryOptions::default(),
+            )?;
+            if !titles.is_empty() {
+                numbers.push(overflow.number);
+            }
+        }
+    }
+    Ok(numbers)
+}
+
+pub(super) fn compact_title(document: &Document, number: usize) -> Result<Option<Document>, Error> {
+    let dom = html5ever::parse_document(RcDom::default(), Default::default())
+        .one(document.source.as_str());
+    if mark_compact_title(&dom.document, &number.to_string()) {
+        return with_dom(document, &dom).map(Some);
+    }
+    Ok(None)
+}
+
+fn mark_compact_title(node: &Handle, number: &str) -> bool {
+    if let NodeData::Element { attrs, .. } = &node.data {
+        let mut attributes = attrs.borrow_mut();
+        if attributes
+            .iter()
+            .any(|attr| &*attr.name.local == "data-fixed-frame" && &*attr.value == number)
+            && !attributes
+                .iter()
+                .any(|attr| &*attr.name.local == COMPACT_TITLE)
+        {
+            attributes.push(Attribute {
+                name: QualName::new(None, ns!(), COMPACT_TITLE.into()),
+                value: "".into(),
+            });
+            return true;
+        }
+    }
+    node.children
+        .borrow()
+        .iter()
+        .any(|child| mark_compact_title(child, number))
+}
+
+fn with_dom(document: &Document, dom: &RcDom) -> Result<Document, Error> {
     let mut bytes = Vec::new();
     html5ever::serialize(
         &mut bytes,
@@ -151,7 +227,7 @@ pub(super) fn smaller_svgs(
     .map_err(|error| Error::Render(error.to_string()))?;
     let mut adjusted = document.clone();
     adjusted.source = String::from_utf8(bytes).expect("HTML serializer emits UTF-8");
-    Ok(Some((adjusted, fitted)))
+    Ok(adjusted)
 }
 
 fn replace_images(

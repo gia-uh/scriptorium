@@ -488,3 +488,58 @@ fn fits_flexible_svg_without_changing_explicit_geometry_or_hiding_other_overflow
     }
     assert_eq!(fs::read_to_string(asset).unwrap(), svg);
 }
+
+#[test]
+fn compacts_only_the_theme_title_gap_when_it_prevents_fixed_frame_overflow() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("pages")).unwrap();
+    let job = |spacer: u32, authored_title: &str| {
+        input(
+            root.path(),
+            &format!(
+                r#"
+                <style>
+                  @page {{ size: 300px 170px; margin: 0 }}
+                  body {{ margin: 0; font: 16px sans-serif }}
+                  .slide-body {{ height: 100px; width: 280px; overflow: hidden }}
+                  h2 {{ margin: 0; line-height: 28px; border-bottom: 2px solid;
+                    padding-bottom: var(--deck-title-rule-gap, 3mm) }}
+                  .slide-body[data-compact-slide-title] {{ --deck-title-rule-gap: 1.5mm }}
+                  p {{ margin: 0; line-height: 20px }}
+                </style>
+                <div class="slide content"><div class="slide-body" data-fixed-frame="1">
+                  <h2 {authored_title}>Content title</h2>
+                  <div style="height: {spacer}px"></div><p>Last line with descenders</p>
+                </div></div><p>Slide counter</p>
+                "#
+            ),
+        )
+    };
+    let fits = render(job(41, "")).unwrap();
+    assert!(
+        !fits
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("overflows"))
+    );
+    let pdf = root.path().join("fitted-title.pdf");
+    fs::write(&pdf, fits.bytes).unwrap();
+    let extracted = inspect("pdftotext", &["-layout"], &pdf, true);
+    for text in [
+        "Content title",
+        "Last line with descenders",
+        "Slide counter",
+    ] {
+        assert!(extracted.contains(text), "{text}: {extracted}");
+    }
+
+    for (spacer, authored) in [(41, r#"style="padding-bottom: 3mm""#), (65, "")] {
+        let overflow = render(job(spacer, authored)).unwrap();
+        assert!(
+            overflow
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("slide 1 overflows"))
+        );
+    }
+}

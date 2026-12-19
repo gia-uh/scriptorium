@@ -7,8 +7,10 @@
 /* --- content slide: the h2 is the slide title --- */
 .slide.content { font-size:14pt; line-height:1.5; color:var(--slate-800); }
 .slide.content h2 { font-family:var(--heading-font), sans-serif; font-size:25pt; font-weight:800;
-  letter-spacing:-0.02em; color:var(--slate-900); margin:0 0 6mm 0; padding-bottom:3mm;
+  letter-spacing:-0.02em; color:var(--slate-900); margin:0 0 6mm 0; padding-bottom:var(--deck-title-rule-gap, 3mm);
   border-bottom:3px solid var(--accent); }
+/* Print may use the smaller title gap if a fresh layout verifies the fit. */
+.slide.content > .slide-body[data-compact-slide-title] { --deck-title-rule-gap:1.5mm; }
 .slide.content h2::before, .slide.section h1::before { content:none; }
 .slide.content p { margin:0 0 4mm 0; max-width:none; }
 .slide.content ul, .slide.content ol { font-size:14pt; padding-left:7mm; }
