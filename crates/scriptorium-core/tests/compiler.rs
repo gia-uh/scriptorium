@@ -696,3 +696,19 @@ Escaped \\$x$ math after slashes.
     assert!(html.contains("Escaped \\"), "{html}");
     assert!(!html.contains("class=\"math-err\""), "{html}");
 }
+
+#[test]
+fn math_unescapes_table_pipes_only_inside_tables() {
+    let html = compile_markdown(
+        "table-pipe",
+        r#"Outside norm $\|x\|$ keeps double bars.
+
+| Op | Time |
+| --- | --- |
+| ins | $O(\|k\|)$ |
+"#,
+    );
+    assert!(html.contains("\\|x\\|"), "{html}");
+    assert!(html.contains("O(|k|)"), "{html}");
+    assert!(!html.contains("O(\\|k\\|)"), "{html}");
+}

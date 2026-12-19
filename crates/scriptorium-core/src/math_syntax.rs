@@ -1,4 +1,4 @@
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -92,14 +92,47 @@ fn restore_tag(tag: Tag<'_>, mark: char) -> Tag<'_> {
     }
 }
 
-pub(crate) fn inner<'a>(text: &'a str, range: &Range<usize>, display: bool) -> &'a str {
+fn in_table(text: &str, range: &Range<usize>) -> bool {
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut end = 0usize;
+    for (event, span) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::Table(_))) {
+            if depth == 0 {
+                start = span.start;
+                end = span.end;
+            } else {
+                start = start.min(span.start);
+                end = end.max(span.end);
+            }
+            depth += 1;
+        } else if depth > 0 {
+            start = start.min(span.start);
+            end = end.max(span.end);
+            if matches!(event, Event::End(TagEnd::Table)) {
+                depth -= 1;
+                if depth == 0 && start <= range.start && range.end <= end {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn inner<'a>(text: &'a str, range: &Range<usize>, display: bool) -> Cow<'a, str> {
     let width = if display { 2 } else { 1 };
     let start = range.start.saturating_add(width);
     let end = range.end.saturating_sub(width);
-    if start <= end && end <= text.len() {
+    let span = if start <= end && end <= text.len() {
         text.get(start..end).unwrap_or(&text[range.clone()])
     } else {
         &text[range.clone()]
+    };
+    if span.contains("\\|") && in_table(text, range) {
+        Cow::Owned(span.replace("\\|", "|"))
+    } else {
+        Cow::Borrowed(span)
     }
 }
 

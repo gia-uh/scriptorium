@@ -433,8 +433,10 @@ impl<'a> Compiler<'a> {
                 let label: String = events
                     .iter()
                     .filter_map(|(e, range)| match e {
-                        Event::Text(s) | Event::Code(s) => Some(s.as_ref()),
-                        Event::InlineMath(_) => Some(crate::math_syntax::inner(text, range, false)),
+                        Event::Text(s) | Event::Code(s) => Some(s.to_string()),
+                        Event::InlineMath(_) => {
+                            Some(crate::math_syntax::inner(text, range, false).into_owned())
+                        }
                         _ => None,
                     })
                     .collect();
@@ -492,7 +494,7 @@ impl<'a> Compiler<'a> {
             && matches!(events[2].0, Event::End(TagEnd::Paragraph))
         {
             let tex = crate::math_syntax::inner(text, &events[1].1, true);
-            block.html = self.math(tex, true)?;
+            block.html = self.math(&tex, true)?;
         } else {
             if matches!(events[0].0, Event::Start(Tag::HtmlBlock)) {
                 self.record_assets(
@@ -707,7 +709,7 @@ impl<'a> Compiler<'a> {
                 Event::InlineMath(_) | Event::DisplayMath(_) => {
                     let display = matches!(event, Event::DisplayMath(_));
                     let tex = crate::math_syntax::inner(text, range, display);
-                    let mut svg = self.math(tex, display)?;
+                    let mut svg = self.math(&tex, display)?;
                     if !display {
                         if let Some((Event::Text(next), next_range)) = events.get(index) {
                             let end = next.find(|c: char| !punctuation(c)).unwrap_or(next.len());
