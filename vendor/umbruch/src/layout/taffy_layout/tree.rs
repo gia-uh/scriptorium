@@ -325,6 +325,9 @@ pub(super) struct UmbruchTree<'a, 'w> {
     /// The line width to use for the `inline-block` boxes of an inline context if its width is
     /// not known when it is first measured.
     pub fallback_line_width: f32,
+    /// The width of the last document laid out as a root: the layout caches of the boxes and
+    /// the line widths of the paragraphs depend on it, so they are cleared when it changes.
+    pub(super) root_layout_width: Option<u32>,
     /// Whether the document is being measured for the width it needs (a document that is
     /// cropped): the `inline-block` boxes are then laid out with no limit for a `MaxContent`
     /// width, which has no width to fall back to.
@@ -1107,6 +1110,25 @@ pub(super) fn calc(val: taffy::CalcHandle, basis: f32) -> f32 {
 }
 
 impl UmbruchTree<'_, '_> {
+    /// Prepares a layout of the document as a root for `width`: the boxes and the line widths of
+    /// the paragraphs can change with the width of the page (see [`Self::ensure_atoms`] and a
+    /// `max-width: 100%` on an inline SVG or `inline-block` box), so the caches and the measured
+    /// widths of another width are cleared.
+    pub(super) fn set_root_layout_width(&mut self, width: f32) {
+        let bits = width.to_bits();
+        if self.root_layout_width == Some(bits) {
+            return;
+        }
+        self.root_layout_width = Some(bits);
+        let ids: Vec<NodeId> = self.nodes.ids().collect();
+        for id in ids {
+            let node = self.node_mut(id);
+            node.cache.clear();
+            node.measured = None;
+        }
+        self.lines.clear();
+    }
+
     /// Lays out the `inline-block` boxes of an inline context, once, and tells the context their
     /// widths, which it needs to break lines.
     fn ensure_atoms(&mut self, id: NodeId, inputs: &LayoutInput) {
@@ -1115,19 +1137,11 @@ impl UmbruchTree<'_, '_> {
         let own_probe = inputs.known_dimensions.width.is_none()
             && !matches!(inputs.available_space.width, AvailableSpace::Definite(_));
         let probe = own_probe || self.atom_probes > 0;
-        if self.node(id).atoms_done {
-            return;
-        }
-        self.node_mut(id).atoms_done = !probe;
-        // the widths of an earlier probe are taken back: the paragraph gets those of this one
-        if let Some(before) = self.node_mut(id).atoms_before.take() {
-            let entity = self.node(id).entity;
-            if let Some(slot) = self.inline_ctxs.get_mut(entity) {
-                before.0.restore(slot, self.break_points);
-            }
-        }
         let atoms = self.node(id).atoms.clone();
         if atoms.is_empty() {
+            if !self.node(id).atoms_done {
+                self.node_mut(id).atoms_done = !probe;
+            }
             return;
         }
         let style = &self.node(id).style;
@@ -1151,7 +1165,6 @@ impl UmbruchTree<'_, '_> {
             .or(matches!(inputs.available_space.width, AvailableSpace::MinContent).then_some(0.0))
             .unwrap_or(self.fallback_line_width)
             .max(0.0);
-
         // the height of the content box that percentage heights of the boxes on the lines refer
         // to, if the box has a definite height
         let style = &self.node(id).style;
@@ -1177,6 +1190,25 @@ impl UmbruchTree<'_, '_> {
                 }
                 .max(0.0)
             });
+        if self.node(id).atoms_done {
+            match self.node(id).atoms_before.as_deref() {
+                Some((_, width, height))
+                    if *width == line_width && *height == containing_height =>
+                {
+                    return;
+                }
+                None => return,
+                Some(_) => {}
+            }
+        }
+        self.node_mut(id).atoms_done = !probe;
+        // the widths of an earlier probe are taken back: the paragraph gets those of this one
+        if let Some(before) = self.node_mut(id).atoms_before.take() {
+            let entity = self.node(id).entity;
+            if let Some(slot) = self.inline_ctxs.get_mut(entity) {
+                before.0.restore(slot, self.break_points);
+            }
+        }
         let entity = self.node(id).entity;
         if let Some(ifc) = self.inline_ctxs.get(entity) {
             let copy = crate::layout::inline::ParagraphCopy::of(ifc, self.break_points);

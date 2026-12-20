@@ -1846,8 +1846,11 @@ impl<'a> System<'a> for FindPossibleLineBreaks {
                                         font_size.scale_ratio(glyph_advance, Fixed::PER_EM * 2);
                                     run.2 +=
                                         font_size.scale_ratio(glyph_advance, Fixed::PER_EM * 3);
-                                } else if wraps
-                                    && text_run.text[cluster..].starts_with(is_no_break_space)
+                                } else if (wraps
+                                    && text_run.text[cluster..].starts_with(is_no_break_space))
+                                    || (!wraps
+                                        && text_run.text[cluster..]
+                                            .starts_with(char::is_whitespace))
                                 {
                                     let glyph_advance = position.x_advance.0;
                                     ties.push(Tie {
@@ -2025,7 +2028,9 @@ impl<'a> System<'a> for FindPossibleLineBreaks {
                                 penalty: 0,
                             })
                         } else {
-                            if wraps && cur_char.starts_with(is_no_break_space) {
+                            if cur_char.starts_with(char::is_whitespace)
+                                && (!wraps || cur_char.starts_with(is_no_break_space))
+                            {
                                 let glyph_advance = pos.x_advance.0;
                                 ties.push(Tie {
                                     element,

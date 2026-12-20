@@ -609,6 +609,7 @@ impl<'t, 'a, 'w> TreeService<'t, 'a, 'w> {
         let icb_height = self.icb_height;
         let tree = &mut *self.tree;
         tree.clear_window();
+        tree.set_root_layout_width(inline);
         let root = self.flow.root;
         taffy::compute_root_layout(
             tree,

@@ -669,3 +669,179 @@ fn mixed_script_fallback_keeps_the_selected_face() {
         "{text:?}"
     );
 }
+
+fn raster(pdf: &Path, page: usize) -> (usize, usize, Vec<u8>) {
+    let page = page.to_string();
+    let output = Command::new("pdftoppm")
+        .args(["-r", "96", "-f", &page, "-l", &page, "-singlefile"])
+        .arg(pdf)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let raw = output.stdout;
+    let header_end = raw
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'\n')
+        .nth(2)
+        .unwrap()
+        .0
+        + 1;
+    let header = std::str::from_utf8(&raw[..header_end]).unwrap();
+    let mut lines = header.lines();
+    assert_eq!(lines.next(), Some("P6"));
+    let mut dimensions = lines.next().unwrap().split_whitespace();
+    let width: usize = dimensions.next().unwrap().parse().unwrap();
+    let height: usize = dimensions.next().unwrap().parse().unwrap();
+    assert_eq!(lines.next(), Some("255"));
+    let pixels = raw[header_end..].to_vec();
+    assert_eq!(pixels.len(), width * height * 3);
+    (width, height, pixels)
+}
+
+fn color_bounds(
+    width: usize,
+    pixels: &[u8],
+    color: impl Fn(u8, u8, u8) -> bool,
+) -> Option<(usize, usize, usize, usize)> {
+    let mut bounds: Option<(usize, usize, usize, usize)> = None;
+    for (index, pixel) in pixels.chunks_exact(3).enumerate() {
+        if !color(pixel[0], pixel[1], pixel[2]) {
+            continue;
+        }
+        let x = index % width;
+        let y = index / width;
+        bounds = Some(match bounds {
+            None => (x, x, y, y),
+            Some((left, right, top, bottom)) => {
+                (left.min(x), right.max(x), top.min(y), bottom.max(y))
+            }
+        });
+    }
+    bounds
+}
+
+#[test]
+fn inline_svg_max_width_tracks_the_width_of_the_page_it_is_on() {
+    let root = tempfile::tempdir().unwrap();
+    let pdf = root.path().join("named-page.pdf");
+    let formula = |natural: u32| {
+        format!(
+            r##"<div class="math-display"><svg xmlns="http://www.w3.org/2000/svg" width="{natural}" height="20" viewBox="0 0 {natural} 20"><rect width="{natural}" height="20" fill="#ff0000"/></svg></div>"##
+        )
+    };
+    let style = r#"
+        @page { size: 400px 200px; margin: 40px }
+        @page wide { size: 400px 200px; margin: 0 }
+        body { margin: 0; font: 16px sans-serif }
+        .wide { page: wide; break-after: page }
+        .math-display { text-align: center; margin: 10px 0 }
+        .math-display svg { max-width: 100% }
+        p { margin: 0 }
+    "#;
+    let document = |body: &str| {
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><style>{style}</style></head><body>{body}</body></html>"
+        )
+    };
+    let page_bounds = |html: &str, page: usize| {
+        save(input(root.path(), html), &pdf);
+        let text = inspect("pdftotext", &["-layout"], &pdf, true);
+        assert!(text.contains("After the formula"), "{text}");
+        let (width, _, pixels) = raster(&pdf, page);
+        color_bounds(width, &pixels, |r, g, b| r > 180 && g < 120 && b < 120)
+            .expect("the formula must be drawn")
+    };
+    // A wide named page before the formula must not leave the formula sized for the wide
+    // page when it is printed in the normal page's narrower content box.
+    for (natural, expected) in [(360, (40, 360)), (100, (150, 250)), (600, (40, 360))] {
+        let html = document(&format!(
+            "<div style=\"page:wide;break-after:page\">Wide page</div>{}\
+             <p>After the formula.</p>",
+            formula(natural)
+        ));
+        let (left, right, _, _) = page_bounds(&html, 2);
+        assert!(
+            (left as i32 - expected.0 as i32).abs() <= 2
+                && (right as i32 - expected.1 as i32).abs() <= 2,
+            "natural {natural}: formula at {left}..={right}, expected {expected:?}"
+        );
+    }
+    // The same page width alone is a control: the formula shrinks to the content box.
+    let single = document(&format!("{}<p>After the formula.</p>", formula(360)));
+    let (left, right, _, _) = page_bounds(&single, 1);
+    assert!(
+        (left as i32 - 40).abs() <= 2 && (right as i32 - 360).abs() <= 2,
+        "single width: formula at {left}..={right}"
+    );
+    // A formula on the wide named page keeps the wide page's width when it comes first.
+    let wide_first = document(&format!(
+        "<div style=\"page:wide;break-after:page\">{}<p>After the formula.</p></div>\
+         <p>Normal page.</p>",
+        formula(360)
+    ));
+    save(input(root.path(), &wide_first), &pdf);
+    let (width, _, pixels) = raster(&pdf, 1);
+    let (left, right, _, _) = color_bounds(width, &pixels, |r, g, b| r > 180 && g < 120 && b < 120)
+        .expect("the formula must be drawn");
+    assert!(
+        (left as i32 - 20).abs() <= 2 && (right as i32 - 380).abs() <= 2,
+        "wide page: formula at {left}..={right}"
+    );
+}
+
+#[test]
+fn justified_lines_stretch_nowrap_spaces_without_crossing_the_margin() {
+    let root = tempfile::tempdir().unwrap();
+    let pdf = root.path().join("justify.pdf");
+    let style = r#"
+        @page { size: 400px 200px; margin: 40px }
+        body { margin: 0; font: 16px sans-serif }
+        p { margin: 0; text-align: justify; hyphens: none; line-height: 22px }
+    "#;
+    let pdf_bounds = |body: &str| {
+        let html = format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><style>{style}</style></head><body>{body}</body></html>"
+        );
+        save(input(root.path(), &html), &pdf);
+        let text = inspect("pdftotext", &["-raw"], &pdf, true);
+        let (width, _, pixels) = raster(&pdf, 1);
+        let bounds = color_bounds(width, &pixels, |r, g, b| r < 128 && g < 128 && b < 128)
+            .expect("the text must be drawn");
+        (bounds, text)
+    };
+    let words = "Supercalifragilistic alpha beta gamma delta epsilonzeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.";
+    let adverse = format!(
+        "<p>Supercalifragilistic <span style=\"white-space:nowrap\">alpha beta gamma delta</span> epsilonzeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.</p>"
+    );
+    let ((left, right, _, _), text) = pdf_bounds(&adverse);
+    assert!(
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+            == words.split_whitespace().collect::<Vec<_>>().join(" "),
+        "{text}"
+    );
+    assert!(left >= 38, "text starts before the left margin: {left}");
+    assert!(
+        right <= 362,
+        "justified text crosses the right margin: {right} (starts at {left})"
+    );
+    assert!(
+        right >= 350,
+        "the justified line does not reach the margin: {right}"
+    );
+    // The same paragraph without the nowrap span is the normal control.
+    let control = format!("<p>{words}</p>");
+    let ((left, right, _, _), _) = pdf_bounds(&control);
+    assert!(
+        left >= 38 && right <= 362 && right >= 350,
+        "{left}..={right}"
+    );
+    // A nowrap span alone on the last line is not stretched: it stays inside the margin.
+    let last_line = r#"<p style="text-align:justify"><span style="white-space:nowrap">alpha beta gamma delta</span></p>"#;
+    let ((left, right, _, _), _) = pdf_bounds(last_line);
+    assert!(left >= 38 && right <= 362, "{left}..={right}");
+    // The same nowrap span with no spaces cannot be over- or under-stretched.
+    let single_word = "<p>Supercalifragilistic <span style=\"white-space:nowrap\">alpha</span> beta gamma delta epsilonzeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.</p>";
+    let ((left, right, _, _), _) = pdf_bounds(single_word);
+    assert!(left >= 38 && right <= 362, "{left}..={right}");
+}

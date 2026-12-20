@@ -189,6 +189,7 @@ impl TaffyBlockLayout {
             table_spans: &table_spans,
             table_columns: &table_columns,
             fallback_line_width: content_width.max(0.0),
+            root_layout_width: None,
             measuring_max_content: false,
             atom_probes: 0,
             side_floats: false,
@@ -592,6 +593,7 @@ impl TaffyBlockLayout {
                 .collect();
             tree.set_window(window, root);
             tree.page_block_size = spec.block_size;
+            tree.set_root_layout_width(spec.inline_size);
             taffy::compute_root_layout(
                 tree,
                 root,

@@ -9,7 +9,24 @@ for one unsupported cluster could therefore replace surrounding prose that the
 author's selected `font-family` face already covered. `cluster_fonts` now
 keeps each grapheme cluster in the first font that covers it: the selected
 face for supported clusters and the fallback only for unsupported clusters.
-The rest of the crate is the upstream source unchanged.
+The rest of the crate is the upstream source except for the layout fixes
+recorded below and the fallback fix above.
+
+Two layout defects found through the book theme's named pages and justified text
+are also fixed here:
+
+- `InlineFormattingContext::ensure_atoms` now remembers the line width and
+  containing height its inline `inline-block` boxes were sized for. When a later
+  layout asks for another width, the boxes are sized again from the pristine
+  inline context (and a root layout at a new width clears the layout caches and
+  measured paragraph widths). A wide full-page master with `margin: 0` no longer
+  leaves display math or other inline SVGs at their natural width on the normal
+  pages of the book.
+- `FindPossibleLineBreaks` records whitespace that does not create a break
+  opportunity (inside `white-space: nowrap` and preserved spaces) as a
+  justification tie, so `space_count` counts every space that `draw_piece`
+  stretches. Justified prose with a nowrap span no longer stretches its other
+  spaces too far or crosses the right margin.
 
 The bundled font files under `resources/fonts/bundled` are required by the
 `embedded-fonts` feature and were copied from the same pinned Git tree.
