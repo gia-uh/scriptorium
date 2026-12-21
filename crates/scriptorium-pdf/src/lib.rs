@@ -1,5 +1,6 @@
 #![deny(missing_docs)]
-//! Render complete HTML and staged local assets with stock Umbruch.
+//! Render complete HTML and staged local assets with the repository's vendored
+//! Umbruch patches documented in `vendor/umbruch/PATCH.md`.
 //!
 //! Logical paths are nonempty, root-relative UTF-8 paths, using forward
 //! slashes and no dot components. Write them as literal paths. Resource URLs

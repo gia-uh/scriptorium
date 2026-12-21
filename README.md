@@ -54,13 +54,39 @@ PDF" yields real, controlled pages.
 
 ## Install
 
-Scriptorium is a Python package. PDFs print through **WeasyPrint**, which needs a
-few system libraries (Pango, Cairo, GDK-PixBuf, libffi) — see the
+### Native CLI (1.0 release candidate)
+
+The 1.0 CLI is a native executable. From a repository checkout, using the Rust
+toolchain pinned in `rust-toolchain.toml`:
+
+```bash
+cargo install --locked --path crates/scriptorium
+```
+
+Use the same `--root` if you installed with a custom root. You need a native C
+compiler and linker. On Linux, install `pkg-config` and fontconfig development
+headers first (for example
+`sudo apt-get install pkg-config libfontconfig1-dev build-essential`); macOS
+uses the Xcode command-line tools and Windows uses the MSVC build tools. The
+repository vendors its renderer under `vendor/umbruch` with three patches
+documented in [`vendor/umbruch/PATCH.md`](vendor/umbruch/PATCH.md); the lockfile
+resolves those local sources, not a registry package. crates.io publication and
+registry installation are deferred; do not use `cargo install scriptorium-cli`.
+Version 1.0.0-rc.1 is a release candidate under qualification: no 1.0 release or
+published binary archive is available yet. See
+[`docs/native-installation.md`](docs/native-installation.md) for runtime
+requirements, staged archives and installers, updates and removal.
+
+### Python reference (0.14.0)
+
+The Python implementation remains the compatibility test reference. PDFs print
+through **WeasyPrint**, which needs a few system libraries (Pango, Cairo,
+GDK-PixBuf, libffi) — see the
 [WeasyPrint install docs](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#installation)
 for your platform. WeasyPrint is the `pdf` extra:
 
 ```bash
-uv pip install 'scriptorium[pdf] @ git+https://github.com/apiad/scriptorium'
+uv pip install 'scriptorium[pdf] @ git+https://github.com/gia-uh/scriptorium'
 # or, from a clone:
 uv pip install -e '.[pdf]'
 ```
@@ -503,10 +529,12 @@ The full design is in [`docs/design.md`](docs/design.md).
 
 ## Status
 
-Current release: **v0.5.0**. Solid and in use: exact-geometry PDF, the theme
-system, code execution, tangle, math, footnotes, citations, and the deck format.
-On the roadmap: a lean HTML-book renderer and EPUB output, real floats, and CSL
-citations.
+The native **1.0.0-rc.1** release candidate is under qualification; no 1.0
+release, published binary archive or crates.io package is available yet. The
+Python **0.14.0** implementation remains the compatibility test reference.
+Solid and in use: exact-geometry PDF, the theme system, code execution, tangle,
+math, footnotes, citations, and the deck format. On the roadmap: a lean
+HTML-book renderer and EPUB output, real floats, and CSL citations.
 
 ## License
 

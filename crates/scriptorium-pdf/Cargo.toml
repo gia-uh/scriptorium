@@ -7,7 +7,8 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
-# Patched copy of upstream 834af439f219a81342b7b5bfd6cc98b4c6f53229: per-cluster font fallback.
+# Patched copy of upstream 834af439f219a81342b7b5bfd6cc98b4c6f53229; the three
+# local changes are documented in vendor/umbruch/PATCH.md.
 umbruch = { version = "=0.9.1", path = "../../vendor/umbruch", default-features = false, features = ["fontconfig", "embedded-fonts"] }
 cssparser = "0.38"
 html5ever = "0.40"
