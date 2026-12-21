@@ -488,7 +488,7 @@ impl Staging {
                 } else {
                     continue;
                 };
-                changed |= replacement != &*attr.value;
+                changed |= replacement != *attr.value;
                 attr.value = replacement.into();
             }
             if tag == "style" {
@@ -496,7 +496,7 @@ impl Staging {
                     if let NodeData::Text { contents } = &child.data {
                         let mut text = contents.borrow_mut();
                         let replacement = self.css(&text, referrer, false)?;
-                        changed |= replacement != &**text;
+                        changed |= replacement != **text;
                         *text = replacement.into();
                     }
                 }

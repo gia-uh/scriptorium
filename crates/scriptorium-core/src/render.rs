@@ -710,26 +710,19 @@ impl<'a> Compiler<'a> {
                     let display = matches!(event, Event::DisplayMath(_));
                     let tex = crate::math_syntax::inner(text, range, display);
                     let mut svg = self.math(&tex, display)?;
-                    if !display {
-                        if let Some((Event::Text(next), next_range)) = events.get(index) {
-                            let end = next.find(|c: char| !punctuation(c)).unwrap_or(next.len());
-                            if end != 0 && range.end == next_range.start {
-                                svg = format!(
-                                    "<span style=\"white-space:nowrap\">{svg}{}</span>",
-                                    escape(&next[..end])
-                                );
-                                output.push(Event::Html(svg.into()));
-                                if end < next.len() {
-                                    emit_text(
-                                        &mut output,
-                                        &next[end..],
-                                        text,
-                                        next_range.start + end,
-                                    );
-                                }
-                                index += 1;
-                                continue;
+                    if !display && let Some((Event::Text(next), next_range)) = events.get(index) {
+                        let end = next.find(|c: char| !punctuation(c)).unwrap_or(next.len());
+                        if end != 0 && range.end == next_range.start {
+                            svg = format!(
+                                "<span style=\"white-space:nowrap\">{svg}{}</span>",
+                                escape(&next[..end])
+                            );
+                            output.push(Event::Html(svg.into()));
+                            if end < next.len() {
+                                emit_text(&mut output, &next[end..], text, next_range.start + end);
                             }
+                            index += 1;
+                            continue;
                         }
                     }
                     output.push(Event::Html(svg.into()));

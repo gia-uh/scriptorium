@@ -395,7 +395,7 @@ fn atx_heading(line: &str) -> bool {
 
 fn fence_start(line: &str) -> bool {
     let bytes = line.as_bytes();
-    [b'`', b'~']
+    (*b"`~")
         .into_iter()
         .any(|marker| bytes.iter().take_while(|&&byte| byte == marker).count() >= 3)
 }
@@ -515,10 +515,12 @@ fn inline_display_end(source: &str, at: usize) -> Option<usize> {
                 return None;
             }
         }
-        if bytes[index] == b'$' && !is_escaped(bytes, index) {
-            if bytes.get(index + 1) == Some(&b'$') && index > at + 2 {
-                return Some(index + 2);
-            }
+        if bytes[index] == b'$'
+            && !is_escaped(bytes, index)
+            && bytes.get(index + 1) == Some(&b'$')
+            && index > at + 2
+        {
+            return Some(index + 2);
         }
         index += 1;
     }
@@ -624,15 +626,15 @@ fn math_spans(source: &str, shields: &[Range<usize>]) -> Vec<Span> {
             }
             b'$' => {
                 if bytes.get(index + 1) == Some(&b'$') {
-                    if at_line_content_start(bytes, index) {
-                        if let Some(end) = block_display_end(source, index) {
-                            spans.push(Span {
-                                range: index..end,
-                                display: true,
-                            });
-                            index = end;
-                            continue;
-                        }
+                    if at_line_content_start(bytes, index)
+                        && let Some(end) = block_display_end(source, index)
+                    {
+                        spans.push(Span {
+                            range: index..end,
+                            display: true,
+                        });
+                        index = end;
+                        continue;
                     }
                     if let Some(end) = inline_display_end(source, index) {
                         spans.push(Span {

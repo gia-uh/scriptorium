@@ -29,7 +29,7 @@ type Rendered = std::result::Result<Bytes, String>;
 const CONFLICT: &str = "Source changed. Click Export PDF again when the new revision is ready.";
 
 enum Finished {
-    Compile(u64, Result<Compiled>),
+    Compile(u64, Box<Result<Compiled>>),
     Book(Book, Rendered, u128),
     Chapter(Book, usize, Rendered, u128),
 }
@@ -241,7 +241,7 @@ impl Coordinator {
             self.compilation = Some(std::thread::spawn(move || {
                 let compiled =
                     Compiled::build(&source, &directory, execution, &watch, cancellation);
-                let _ = tx.send(Finished::Compile(revision, compiled));
+                let _ = tx.send(Finished::Compile(revision, Box::new(compiled)));
             }));
         }
         let idle = self
@@ -320,6 +320,7 @@ impl Coordinator {
     fn finished(&mut self, event: Finished) {
         match event {
             Finished::Compile(revision, result) => {
+                let result = *result;
                 if let Some(compilation) = self.compilation.take() {
                     let _ = compilation.join();
                 }

@@ -278,12 +278,14 @@ fn data_svg_resources_resolve_at_the_referring_document() {
             .unwrap();
         assert!(
             pixels
-                .chunks_exact(3)
-                .filter(|pixel| *pixel == [255, 0, 0])
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|pixel| **pixel == [255, 0, 0])
                 .count()
                 > 900
         );
-        assert!(!pixels.chunks_exact(3).any(|pixel| pixel == [0, 0, 255]));
+        assert!(!pixels.as_chunks::<3>().0.contains(&[0, 0, 255]));
         fs::remove_file(asset).unwrap();
         missing();
     }
@@ -371,8 +373,10 @@ fn svg_local_paint_and_metadata_survive_resource_validation() {
             .nth(3)
             .unwrap();
         let red_pixels = pixels
-            .chunks_exact(3)
-            .filter(|pixel| *pixel == [255, 0, 0])
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|pixel| **pixel == [255, 0, 0])
             .count();
         assert!(
             red_pixels > 900,
@@ -705,7 +709,7 @@ fn color_bounds(
     color: impl Fn(u8, u8, u8) -> bool,
 ) -> Option<(usize, usize, usize, usize)> {
     let mut bounds: Option<(usize, usize, usize, usize)> = None;
-    for (index, pixel) in pixels.chunks_exact(3).enumerate() {
+    for (index, pixel) in pixels.as_chunks::<3>().0.iter().enumerate() {
         if !color(pixel[0], pixel[1], pixel[2]) {
             continue;
         }
@@ -762,8 +766,7 @@ fn inline_svg_max_width_tracks_the_width_of_the_page_it_is_on() {
         ));
         let (left, right, _, _) = page_bounds(&html, 2);
         assert!(
-            (left as i32 - expected.0 as i32).abs() <= 2
-                && (right as i32 - expected.1 as i32).abs() <= 2,
+            (left as i32 - expected.0).abs() <= 2 && (right as i32 - expected.1).abs() <= 2,
             "natural {natural}: formula at {left}..={right}, expected {expected:?}"
         );
     }
@@ -811,9 +814,7 @@ fn justified_lines_stretch_nowrap_spaces_without_crossing_the_margin() {
         (bounds, text)
     };
     let words = "Supercalifragilistic alpha beta gamma delta epsilonzeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.";
-    let adverse = format!(
-        "<p>Supercalifragilistic <span style=\"white-space:nowrap\">alpha beta gamma delta</span> epsilonzeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.</p>"
-    );
+    let adverse = "<p>Supercalifragilistic <span style=\"white-space:nowrap\">alpha beta gamma delta</span> epsilonzeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.</p>".to_string();
     let ((left, right, _, _), text) = pdf_bounds(&adverse);
     assert!(
         text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -833,7 +834,7 @@ fn justified_lines_stretch_nowrap_spaces_without_crossing_the_margin() {
     let control = format!("<p>{words}</p>");
     let ((left, right, _, _), _) = pdf_bounds(&control);
     assert!(
-        left >= 38 && right <= 362 && right >= 350,
+        left >= 38 && (350..=362).contains(&right),
         "{left}..={right}"
     );
     // A nowrap span alone on the last line is not stretched: it stays inside the margin.

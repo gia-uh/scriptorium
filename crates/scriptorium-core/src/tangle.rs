@@ -672,17 +672,15 @@ pub fn extract(
                 {
                     continue;
                 }
-                if project {
-                    if let Some(previous) = stems.insert(stem, index) {
-                        return Err(format!(
-                            "duplicate contributing stem '{stem}': files[{}] {} and files[{}] {}",
-                            previous + 1,
-                            input.sources[previous].path.display(),
-                            index + 1,
-                            source.path.display()
-                        )
-                        .into());
-                    }
+                if project && let Some(previous) = stems.insert(stem, index) {
+                    return Err(format!(
+                        "duplicate contributing stem '{stem}': files[{}] {} and files[{}] {}",
+                        previous + 1,
+                        input.sources[previous].path.display(),
+                        index + 1,
+                        source.path.display()
+                    )
+                    .into());
                 }
                 contributing.push((stem, chapter));
                 labels.extend(chapter.markers.iter().map(|m| {

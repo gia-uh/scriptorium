@@ -1118,13 +1118,12 @@ fn git(base: &Path, args: &[&str]) -> Option<String> {
 fn docs_version(spec: &Value, base: &Path) -> String {
     match spec["version"].as_str() {
         Some("auto") => {
+            let regex = regex::Regex::new(r#"(?m)^version\s*=\s*["']([^"']+)["']"#).unwrap();
             for directory in base.ancestors() {
-                if let Ok(config) = fs::read_to_string(directory.join("pyproject.toml")) {
-                    let regex =
-                        regex::Regex::new(r#"(?m)^version\s*=\s*["']([^"']+)["']"#).unwrap();
-                    if let Some(version) = regex.captures(&config) {
-                        return version[1].to_owned();
-                    }
+                if let Ok(config) = fs::read_to_string(directory.join("pyproject.toml"))
+                    && let Some(version) = regex.captures(&config)
+                {
+                    return version[1].to_owned();
                 }
             }
             git(base, &["describe", "--tags"]).unwrap_or_default()

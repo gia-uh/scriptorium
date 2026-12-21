@@ -250,7 +250,7 @@ fn replace_images(
             && &*name.local == "img"
             && let Some(src) = attributes
                 .iter_mut()
-                .find(|attr| &*attr.name.local == "src" && &*attr.value == fit.source)
+                .find(|attr| &*attr.name.local == "src" && *attr.value == fit.source)
             && let Some(name) = resized_svg(directory, number, fit)?
         {
             src.value = name.into();

@@ -145,10 +145,9 @@ impl Evaluation<'_> {
                 if let Some(recording) = recording
                     && session.mode == Execution::Run
                     && !recording.interpreters.contains_key(&code.language)
+                    && let Some(input) = session.interpreter(&code.language)?
                 {
-                    if let Some(input) = session.interpreter(&code.language)? {
-                        recording.interpreters.insert(code.language.clone(), input);
-                    }
+                    recording.interpreters.insert(code.language.clone(), input);
                 }
                 let first = warnings.len();
                 let started = Instant::now();
@@ -719,18 +718,16 @@ impl Session {
         let caption = meta["caption"]
             .as_str()
             .filter(|v| !v.is_empty())
-            .or_else(|| {
-                if fallback {
-                    code.caption.as_deref()
-                } else {
-                    None
-                }
+            .or(if fallback {
+                code.caption.as_deref()
+            } else {
+                None
             })
             .unwrap_or("");
         let ident = meta["id"]
             .as_str()
             .filter(|v| !v.is_empty())
-            .or_else(|| if fallback { code.id.as_deref() } else { None })
+            .or(if fallback { code.id.as_deref() } else { None })
             .unwrap_or("");
         let mut image = None;
         let mut audio = None;
@@ -967,10 +964,8 @@ fn subprocess(
             Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
         };
         let mut stdout = read(&mut files[1].1)?;
-        if !driven {
-            if let Some((_, cell)) = stdout.split_once(MARK) {
-                stdout = cell.to_owned();
-            }
+        if !driven && let Some((_, cell)) = stdout.split_once(MARK) {
+            stdout = cell.to_owned();
         }
         let failed = !status.success();
         let stderr = if failed {

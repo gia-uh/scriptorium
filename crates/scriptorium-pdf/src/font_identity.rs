@@ -19,7 +19,9 @@ fn table(font: &[u8], tag: &[u8; 4]) -> Option<(usize, Range<usize>)> {
     let directory = font.get(12..12 + 16 * count)?;
     let entry = 12
         + directory
-            .chunks_exact(16)
+            .as_chunks::<16>()
+            .0
+            .iter()
             .position(|row| &row[..4] == tag)?
             * 16;
     let offset = read_u32(font, entry + 8)?;
@@ -72,10 +74,16 @@ impl<'a> Names<'a> {
             let len = read_u16(self.bytes, at + 8)?;
             let value = self.bytes.get(start..start + len)?;
             let name = if wide {
-                if value.len() % 2 != 0 || value.chunks_exact(2).any(|pair| pair[0] != 0) {
+                if value.len() % 2 != 0 || value.as_chunks::<2>().0.iter().any(|pair| pair[0] != 0)
+                {
                     return None;
                 }
-                value.chunks_exact(2).map(|pair| pair[1]).collect()
+                value
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| pair[1])
+                    .collect()
             } else {
                 value.to_vec()
             };

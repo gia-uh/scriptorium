@@ -129,10 +129,11 @@ pub(crate) fn scan_with_literals<'a>(text: &'a str, literals: &[Range<usize>]) -
             .into_iter()
             .find_map(|ch| delimiter(line.trim_start(), ch).map(|(n, tail)| (ch, n, tail)));
         if let Some((ch, n)) = code {
-            if let Some((end_ch, end_n, "")) = fence {
-                if ch == end_ch && end_n >= n {
-                    code = None;
-                }
+            if let Some((end_ch, end_n, "")) = fence
+                && ch == end_ch
+                && end_n >= n
+            {
+                code = None;
             }
             continue;
         }
@@ -172,20 +173,20 @@ pub(crate) fn scan_with_literals<'a>(text: &'a str, literals: &[Range<usize>]) -
             component = Some((offset, info, end));
             continue;
         }
-        if let Some((n, info)) = fence {
-            if !stack.is_empty() {
-                if !info.is_empty() {
-                    stack.push(n);
-                } else if n >= *stack.last().unwrap() {
-                    stack.pop();
-                    if stack.is_empty() {
-                        let (open, info, body) = component.take().unwrap();
-                        start = end;
-                        nodes.push(Node {
-                            kind: Kind::Component(info, &text[body..offset], body),
-                            range: open..start,
-                        });
-                    }
+        if let Some((n, info)) = fence
+            && !stack.is_empty()
+        {
+            if !info.is_empty() {
+                stack.push(n);
+            } else if n >= *stack.last().unwrap() {
+                stack.pop();
+                if stack.is_empty() {
+                    let (open, info, body) = component.take().unwrap();
+                    start = end;
+                    nodes.push(Node {
+                        kind: Kind::Component(info, &text[body..offset], body),
+                        range: open..start,
+                    });
                 }
             }
         }

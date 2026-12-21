@@ -178,7 +178,8 @@ mod tests {
 
     #[test]
     fn first_surviving_line_decides_which_split_piece_inherits() {
-        let spans = [0..=2];
+        let span = 0..=2;
+        let spans = [span];
         let parts = [0..=0, 2..=3];
         let old = "Alpha\nBeta\nGamma";
         let new = "Alpha\n\nNew beta\nNew gamma";
@@ -201,8 +202,9 @@ mod tests {
     fn unchanged_middle_anchors_the_edited_paragraph_once() {
         let old = "Alpha\nBeta\nGamma\nDelta\nEpsilon";
         let new = "Sibling\n\nNew alpha\nBeta\nGamma\nDelta\nNew epsilon";
+        let span = 0..=4;
         assert_eq!(
-            implicit_pairs(&source_pairs(old, new), &[0..=4], &[0..=0, 2..=6]),
+            implicit_pairs(&source_pairs(old, new), &[span], &[0..=0, 2..=6]),
             [(0, 1)]
         );
     }

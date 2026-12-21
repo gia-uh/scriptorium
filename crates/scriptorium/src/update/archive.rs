@@ -78,8 +78,10 @@ fn validate_zip_directory(mut archive: impl Read + Seek, start: u64, count: usiz
             return Err("The ZIP central directory is invalid.".into());
         }
         let variable_length: i64 = header[28..34]
-            .chunks_exact(2)
-            .map(|pair| i64::from(u16::from_le_bytes([pair[0], pair[1]])))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i64::from(u16::from_le_bytes(*pair)))
             .sum();
         archive.seek(SeekFrom::Current(variable_length))?;
     }

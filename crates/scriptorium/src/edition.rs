@@ -470,7 +470,7 @@ mod tests {
         CAPTURE.set(Some(capture.clone()));
         let print_path = root.join("cli.pdf");
         let result = render(
-            Input::load(&project.join("book.yaml"))?,
+            Input::load(project.join("book.yaml"))?,
             Request {
                 source: project.join("book.yaml"),
                 project: true,
