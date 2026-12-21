@@ -698,6 +698,29 @@ Escaped \\$x$ math after slashes.
 }
 
 #[test]
+fn highlighted_code_preserves_line_breaks() {
+    let source = "```python\nx = 1\n# comment\nfor i in [1]:\n    # inner\n    print(i)\n```\n";
+    let html = compile_markdown("highlight-lines", source);
+    let marker = "<pre class=\"hl\"><code>";
+    let start = html.find(marker).unwrap() + marker.len();
+    let end = start + html[start..].find("</code></pre>").unwrap();
+    let mut text = String::new();
+    let mut tag = false;
+    for ch in html[start..end].chars() {
+        match ch {
+            '<' => tag = true,
+            '>' => tag = false,
+            _ if !tag => text.push(ch),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        text,
+        "x = 1\n# comment\nfor i in [1]:\n    # inner\n    print(i)\n"
+    );
+}
+
+#[test]
 fn math_unescapes_table_pipes_only_inside_tables() {
     let html = compile_markdown(
         "table-pipe",

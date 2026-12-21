@@ -380,7 +380,7 @@ impl<'a> Compiler<'a> {
                         for line in format!("{}\n", code.source).split_inclusive('\n') {
                             generator.parse_html_for_line_which_includes_newline(line)?;
                         }
-                        html = generator.finalize().replace("\n</span>", "</span>");
+                        html = generator.finalize();
                     }
                     let lang = if code.language.is_empty() {
                         String::new()
