@@ -24,6 +24,16 @@ const BUNDLE: &str = "\0SCRIPTORIUM_BUNDLE\0";
 static LEGACY_BLANK_LINES: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\n{3,}").unwrap());
 
+fn legacy_source(source: &str) -> String {
+    let wrapped = format!("\n{source}\n");
+    let collapsed = LEGACY_BLANK_LINES.replace_all(&wrapped, "\n\n");
+    collapsed
+        .strip_prefix('\n')
+        .and_then(|text| text.strip_suffix('\n'))
+        .unwrap_or(collapsed.as_ref())
+        .to_owned()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Execution {
     Run,
@@ -580,20 +590,16 @@ impl Session {
         let key = key_for(&program);
         let result = if self.mode == Execution::Frozen {
             let cached = self.cache.get(&key).or_else(|| {
-                // The Python footnote pass collapsed blank lines inside fences before hashing.
+                // The Python footnote pass collapsed blank lines across the whole source,
+                // including the newline that ends a fence's opening line, before hashing.
                 // Try those keys only for legacy entries. Native execution and echo keep the
                 // original bytes, and exact entries always take precedence.
-                if !code.source.contains("\n\n\n")
-                    && !chain.iter().any(|cell| cell.contains("\n\n\n"))
-                {
-                    return None;
-                }
-                let legacy_source = LEGACY_BLANK_LINES.replace_all(&code.source, "\n\n");
+                let normalized_source = legacy_source(&code.source);
                 let legacy_chain = chain
                     .iter()
-                    .map(|cell| LEGACY_BLANK_LINES.replace_all(cell, "\n\n").into_owned())
+                    .map(|cell| legacy_source(cell))
                     .collect::<Vec<_>>();
-                let legacy_key = key_for(&program_for(&legacy_chain, &legacy_source));
+                let legacy_key = key_for(&program_for(&legacy_chain, &normalized_source));
                 self.cache
                     .get(&legacy_key)
                     .filter(|value| value.get("dependencies").is_none())

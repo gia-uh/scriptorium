@@ -602,6 +602,72 @@ execute:
         assert frozen.read_bytes() == before
 
 
+def frozen_legacy_blank_continuation(binary, root):
+    interpreter = "fixture-interpreter-must-not-run"
+    first = "value = 1\n\n\nprint(value)"
+    second = "\n\nprint(value + 1)"
+    legacy_first = first.replace("\n\n\n", "\n\n")
+    legacy_second = "\nprint(value + 1)"
+    marker = "\nprint('\\x00SCRIPTORIUM_CELL\\x00', end='')\n"
+    fixture(root, "legacy-blank.md", f"""---
+execute:
+  interpreters:
+    python: [{interpreter}]
+---
+
+```python {{run echo=false}}
+{first}
+```
+
+```python {{run continue echo=false}}
+{second}
+```
+""")
+
+    def key(program):
+        return hashlib.sha256(f"{interpreter}\0{program}".encode()).hexdigest()
+
+    legacy = {
+        key(legacy_first): "historical first",
+        key(legacy_first + marker + legacy_second): "historical continuation",
+    }
+    exact = {
+        key(first): "exact first",
+        key(first + marker + second): "exact continuation",
+    }
+    args = ("render", "legacy-blank.md", "--html", "-o", "out.html", "--frozen")
+    for entries, first_output, second_output, misses in (
+        (legacy, "historical first", "historical continuation", 0),
+        ({**legacy, **exact}, "exact first", "exact continuation", 0),
+        ({key(legacy_first): "historical first",
+          key(legacy_first + marker + legacy_second): {
+              "stdout": "historical continuation", "dependencies": "unknown"}},
+         "historical first", None, 1),
+        ({k: {"stdout": v, "dependencies": "unknown"} for k, v in legacy.items()},
+         None, None, 2),
+    ):
+        frozen = fixture(root, ".scriptorium/freeze.json", json.dumps(entries))
+        before = frozen.read_bytes()
+        run = invoke(binary, root, *args)
+        document = (root / "out.html").read_text()
+        assert ("historical first" in document) == (first_output == "historical first")
+        assert ("exact first" in document) == (first_output == "exact first")
+        assert ("exact continuation" in document) == (second_output == "exact continuation")
+        assert ("historical continuation" in document) == (
+            second_output == "historical continuation")
+        assert run.stderr.count("block not run yet") == misses
+        assert frozen.read_bytes() == before
+    fixture(root, "legacy-blank.md", (root / "legacy-blank.md").read_text().replace(
+        "value = 1", "value = 2"))
+    frozen = fixture(root, ".scriptorium/freeze.json", json.dumps(legacy))
+    before = frozen.read_bytes()
+    run = invoke(binary, root, *args)
+    document = (root / "out.html").read_text()
+    assert "historical first" not in document and "historical continuation" not in document
+    assert run.stderr.count("block not run yet") == 2
+    assert frozen.read_bytes() == before
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -610,6 +676,7 @@ def main():
     checks = (
         tangle, tangle_drift, invalid, checkpoint_boundaries, checkpoint_descriptions,
         checkpoint_arguments, execute, isolation, frozen_legacy_whitespace,
+        frozen_legacy_blank_continuation,
     )
     for check in checks:
         with tempfile.TemporaryDirectory() as directory:
