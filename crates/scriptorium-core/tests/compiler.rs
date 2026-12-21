@@ -669,6 +669,91 @@ $$x$$
 }
 
 #[test]
+fn math_preserves_dollar_destinations_and_label_formulas() {
+    let html = compile_markdown(
+        "link-dollars",
+        r##"[Pay here](https://example.test/pay?price=$5)
+
+[See $x_1$](https://example.test/pay?price=$5)
+
+[Plain](https://example.test/pay?price=5)
+
+[Link math $x^2$](https://example.test/docs) and [two $a$ $b$](https://example.test/a?x=$5&y=$6)
+
+[Ref pay][pay] and [Price $5 label](https://example.test/pay?price=$5 "title $5")
+
+[pay]: https://example.test/pay?price=$5
+
+Price $9 and $10 today, escaped \$5 and \$x\$ literal.
+
+Unclosed $foo bar.
+
+Money $$ maybe and unclosed.
+
+- [List pay](https://example.test/pay?price=$5) with $y^2$
+- [List price $5](https://example.test/pay?price=$5)
+
+| Item | Link |
+| --- | --- |
+| math $z_1$ | [Table pay](https://example.test/pay?price=$5) |
+
+Code `[Code](https://example.test/pay?price=$5)` and `$x_1$`.
+
+```text
+[Fenced](https://example.test/pay?price=$5)
+$x_1$
+```
+
+<https://example.test/pay?price=$5>
+"##,
+    );
+    assert_eq!(
+        html.matches("href=\"https://example.test/pay?price=$5\"")
+            .count(),
+        8,
+        "{html}"
+    );
+    assert!(
+        html.contains("<a href=\"https://example.test/pay?price=$5\">Pay here</a>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<a href=\"https://example.test/pay?price=5\">Plain</a>"),
+        "{html}"
+    );
+    assert!(html.contains(">See <svg"), "{html}");
+    assert!(
+        html.contains("href=\"https://example.test/a?x=$5&amp;y=$6\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("href=\"https://example.test/pay?price=$5\" title=\"title $5\""),
+        "{html}"
+    );
+    assert!(html.contains(">List pay</a>"), "{html}");
+    assert!(html.contains(">List price $5</a>"), "{html}");
+    assert!(html.contains(">Table pay</a>"), "{html}");
+    assert!(
+        html.contains("<code>[Code](https://example.test/pay?price=$5)</code>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Price $9 and $10 today, escaped $5 and $x$ literal."),
+        "{html}"
+    );
+    assert!(html.contains("Unclosed $foo bar."), "{html}");
+    assert!(html.contains("Money $$ maybe and unclosed."), "{html}");
+    assert!(!html.contains("[Pay here]("), "{html}");
+    assert!(html.contains("$x_1$"), "{html}");
+    assert!(
+        html.contains("[Fenced](https://example.test/pay?price=$5)\n$x_1$"),
+        "{html}"
+    );
+    assert_eq!(html.matches("<svg").count(), 6, "{html}");
+    assert!(!html.contains("class=\"math-err\""), "{html}");
+}
+
+#[test]
 fn math_renders_valid_formulas_tags_and_links() {
     let html = compile_markdown(
         "valid",

@@ -1,4 +1,4 @@
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -154,8 +154,184 @@ fn merge(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     merged
 }
 
-fn shield_ranges(source: &str, options: Options) -> Vec<Range<usize>> {
+fn inline_link_ranges(source: &str, range: &Range<usize>) -> Vec<Range<usize>> {
+    let bytes = source.as_bytes();
+    let mut index = range.start;
+    if bytes.get(index) == Some(&b'!') {
+        index += 1;
+    }
+    if bytes.get(index) != Some(&b'[') {
+        return Vec::new();
+    }
+    index += 1;
+    let mut depth = 1usize;
+    while index < range.end {
+        match bytes[index] {
+            b'\\' => index = (index + 2).min(range.end),
+            b'`' => {
+                index = code_span_end(source, index)
+                    .filter(|&end| end <= range.end)
+                    .unwrap_or(index + 1);
+            }
+            b'[' => {
+                depth += 1;
+                index += 1;
+            }
+            b']' => {
+                depth -= 1;
+                index += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    if depth != 0 || bytes.get(index) != Some(&b'(') {
+        return Vec::new();
+    }
+    index += 1;
+    while index < range.end && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r') {
+        index += 1;
+    }
+    let dest_start = index;
+    if bytes.get(index) == Some(&b'<') {
+        index += 1;
+        while index < range.end {
+            match bytes[index] {
+                b'\\' => index = (index + 2).min(range.end),
+                b'>' => {
+                    index += 1;
+                    break;
+                }
+                _ => index += 1,
+            }
+        }
+    } else {
+        let mut parens = 0usize;
+        while index < range.end {
+            match bytes[index] {
+                b'\\' => index = (index + 2).min(range.end),
+                b'(' => {
+                    parens += 1;
+                    index += 1;
+                }
+                b')' if parens > 0 => {
+                    parens -= 1;
+                    index += 1;
+                }
+                b')' | b' ' | b'\t' | b'\n' | b'\r' => break,
+                _ => index += 1,
+            }
+        }
+    }
     let mut ranges = Vec::new();
+    if dest_start < index {
+        ranges.push(dest_start..index);
+    }
+    while index < range.end && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r') {
+        index += 1;
+    }
+    if matches!(bytes.get(index), Some(b'"' | b'\'' | b'(')) {
+        let close = match bytes[index] {
+            b'"' => b'"',
+            b'\'' => b'\'',
+            _ => b')',
+        };
+        let title_start = index;
+        index += 1;
+        while index < range.end {
+            match bytes[index] {
+                b'\\' => index = (index + 2).min(range.end),
+                byte if byte == close => {
+                    index += 1;
+                    break;
+                }
+                _ => index += 1,
+            }
+        }
+        ranges.push(title_start..index);
+    }
+    ranges
+}
+
+fn reference_definition_ranges(source: &str, shields: &[Range<usize>]) -> Vec<Range<usize>> {
+    let bytes = source.as_bytes();
+    let mut ranges = Vec::new();
+    let mut line_start = 0usize;
+    for line in source.split_inclusive('\n') {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let trimmed = content.trim_start_matches(' ');
+        let indent = content.len() - trimmed.len();
+        let line_end = line_start + content.len();
+        let in_shield = shields
+            .iter()
+            .any(|shield| shield.start <= line_start && line_start < shield.end);
+        if !in_shield
+            && indent <= 3
+            && trimmed.starts_with('[')
+            && !trimmed.starts_with("[^")
+            && let Some(close) = trimmed.find("]:")
+        {
+            let mut index = line_start + indent + close + 2;
+            while index < line_end && matches!(bytes[index], b' ' | b'\t') {
+                index += 1;
+            }
+            let dest_start = index;
+            if bytes.get(index) == Some(&b'<') {
+                index += 1;
+                while index < line_end {
+                    match bytes[index] {
+                        b'\\' => index = (index + 2).min(line_end),
+                        b'>' => {
+                            index += 1;
+                            break;
+                        }
+                        _ => index += 1,
+                    }
+                }
+            } else {
+                while index < line_end && !matches!(bytes[index], b' ' | b'\t' | b'\r') {
+                    index += 1;
+                }
+            }
+            if dest_start < index {
+                ranges.push(dest_start..index);
+            }
+            while index < line_end && matches!(bytes[index], b' ' | b'\t') {
+                index += 1;
+            }
+            if matches!(bytes.get(index), Some(b'"' | b'\'' | b'(')) {
+                let close = match bytes[index] {
+                    b'"' => b'"',
+                    b'\'' => b'\'',
+                    _ => b')',
+                };
+                let title_start = index;
+                index += 1;
+                while index < line_end {
+                    match bytes[index] {
+                        b'\\' => index = (index + 2).min(line_end),
+                        byte if byte == close => {
+                            index += 1;
+                            break;
+                        }
+                        _ => index += 1,
+                    }
+                }
+                ranges.push(title_start..index);
+            }
+        }
+        line_start += line.len();
+    }
+    ranges
+}
+
+fn shield_ranges(source: &str, options: Options) -> Vec<Range<usize>> {
+    let mut options = options;
+    options.remove(Options::ENABLE_MATH);
+    let mut ranges = Vec::new();
+    let mut links = Vec::new();
     for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_))
@@ -163,9 +339,19 @@ fn shield_ranges(source: &str, options: Options) -> Vec<Range<usize>> {
             | Event::Code(_)
             | Event::Html(_)
             | Event::InlineHtml(_) => ranges.push(range),
+            Event::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. }) => {
+                if matches!(link_type, LinkType::Autolink | LinkType::Email) {
+                    links.push(range);
+                } else if link_type == LinkType::Inline {
+                    links.extend(inline_link_ranges(source, &range));
+                }
+            }
             _ => {}
         }
     }
+    let definitions = reference_definition_ranges(source, &ranges);
+    ranges.extend(links);
+    ranges.extend(definitions);
     merge(ranges)
 }
 
