@@ -146,10 +146,14 @@ def main(evidence):
             [binary, "--version"], cwd=root, env=env, log=evidence / "version.log",
         )
         test_env = dict(env, CARGO_INSTALL_ROOT=str(install_root), PATH="")
-        assert "Cargo owns this executable" in command(
+        ownership_output = command(
             [binary, "self", "update"], cwd=root, env=test_env,
             log=evidence / "ownership.log", expected=2,
         )
+        assert ("Cargo owns this executable. Run cargo install --locked "
+                "--path crates/scriptorium from the repository root "
+                "(use the same root if customized).") in ownership_output
+        assert "cargo install --locked scriptorium-cli" not in ownership_output
         assert not (binary.parent / "scriptorium.install.json").exists()
         (evidence / "installed.sha256").write_text(sha(binary) + "\n", encoding="utf-8")
 

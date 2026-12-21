@@ -612,7 +612,11 @@ def run_cases(target, scratch, paths, basename, key, api, assets, evidence):
         result = invoke([cargo_image, "self", "update"], cwd=root,
                         env=dict(manager_env, PATH=path), expected=2, lines=receipts)
         if managed:
-            assert "Cargo owns this executable" in result.stderr, result.stderr
+            expected = ("Cargo owns this executable. Run cargo install --locked "
+                        "--path crates/scriptorium from the repository root "
+                        "(use the same root if customized).")
+            assert expected in result.stderr, result.stderr
+            assert "cargo install --locked scriptorium-cli" not in result.stderr
         else:
             assert "Package ownership is unknown" in result.stderr, result.stderr
             assert "Replace it manually" in result.stderr, result.stderr

@@ -70,7 +70,7 @@ impl Manager {
         match self {
             Self::Brew => "Homebrew owns this executable. Run brew upgrade scriptorium.",
             Self::Cargo => {
-                "Cargo owns this executable. Run cargo install --locked scriptorium-cli."
+                "Cargo owns this executable. Run cargo install --locked --path crates/scriptorium from the repository root (use the same root if customized)."
             }
         }
     }
@@ -281,4 +281,27 @@ fn brew_owner(image: &Path) -> Result<bool> {
         found |= matched;
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Manager;
+
+    #[test]
+    fn cargo_advice_points_at_repository_install() {
+        let advice = Manager::Cargo.advice();
+        assert_eq!(
+            advice,
+            "Cargo owns this executable. Run cargo install --locked --path crates/scriptorium from the repository root (use the same root if customized)."
+        );
+        assert!(!advice.contains("cargo install --locked scriptorium-cli"));
+    }
+
+    #[test]
+    fn brew_advice_is_unchanged() {
+        assert_eq!(
+            Manager::Brew.advice(),
+            "Homebrew owns this executable. Run brew upgrade scriptorium."
+        );
+    }
 }
