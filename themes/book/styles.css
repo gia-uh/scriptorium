@@ -111,7 +111,8 @@ a.ref-fig::after, a.ref-aud::after {
 /* The number goes on a span, not on .toc-entry::after: WeasyPrint 70 gives 0 for
    target-counter() in a pseudo-element of a flex container. */
 .toc-pg::after { content: target-counter(attr(data-ref url), page); font-variant-numeric:tabular-nums; color:var(--muted); }
-.toc-txt { flex:0 0 auto; }
+.toc-txt { flex:0 1 auto; min-width:0; overflow-wrap:anywhere; }
+.toc-pg { flex:0 0 auto; }
 .toc-lead { flex:1 1 auto; border-bottom:1px dotted var(--rule); transform:translateY(-1mm); }
 .toc-l1 { font-weight:700; margin-top:3.5mm; }
 .toc-l2 { margin-left:9mm; font-size:10pt; color:var(--muted); }

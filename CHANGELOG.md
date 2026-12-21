@@ -4,6 +4,27 @@ All notable changes to this project are documented here. Format: Keep a Changelo
 
 ## [Unreleased]
 
+### Native CLI
+
+- Add the 1.0.0-rc.1 native release candidate for Linux x86-64, macOS arm64
+  and Windows x86-64. Document installation from a repository checkout with
+  `cargo install --locked --path crates/scriptorium`, its Rust toolchain and
+  Linux `pkg-config`/fontconfig development prerequisites, and the three
+  documented Umbruch patches kept in `vendor/umbruch/PATCH.md`. No 1.0 release
+  or crates.io package is published yet; registry installation is deferred.
+- Report Cargo ownership on `scriptorium self update` and direct Cargo-owned
+  installations to `cargo install --locked --path crates/scriptorium` from the
+  repository root (using the same root if customized), refusing without
+  changing files.
+- Render PDFs, offline books, and documentation sites from Markdown or a
+  project manifest. Fixed decks report the slide number when content overflows.
+- Publish checkpoint commands in print and chapter-scoped downloads in both web
+  editions. The commands and downloads use the same project variables as
+  direct YAML extraction (#40). Automatic package files stay inside their
+  export snapshot (#41).
+- Wrap long prose and literal code on narrow print pages and keep generated
+  heading counters out of bookmark labels.
+
 ## [v0.14.0] - 2026-11-08
 
 ### Features

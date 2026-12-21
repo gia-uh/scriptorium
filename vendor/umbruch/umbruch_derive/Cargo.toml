@@ -1,0 +1,20 @@
+[package]
+name = "umbruch_derive"
+version = "0.1.0"
+authors = ["Manuel Reinhardt <manuel.rhdt@gmail.com>"]
+edition = "2018"
+license = "MIT"
+description = "Derive macros for the Umbruch layout engine. Not meant to be used on its own."
+repository = "https://github.com/manuel-rhdt/umbruch"
+keywords = ["html", "pdf", "derive", "proc-macro"]
+categories = ["development-tools::procedural-macro-helpers"]
+include = ["/src/**"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "^1" }
+quote = "^1"
+proc-macro2 = "^1"
+Inflector = "0.11.4"

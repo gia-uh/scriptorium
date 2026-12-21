@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Prepared print probe</title>
+<style>
+@page {
+  size: 300px 240px; margin: 24px;
+  @top-center { content: string(header) }
+}
+@page { @footnote { border-top: 1px solid; max-height: 60px } }
+body { margin: 0 }
+header { string-set: header attr(data-running-text); height: 0; margin: 0; padding: 0 }
+.note { float: footnote }
+.slide { break-before: page; position: relative; height: 184px }
+.slide span { position: absolute; top: 100px; left: 40px }
+.display { text-align: center; padding: 0 12px }
+tr { height: 28px }
+</style>
+<header data-running-text="Running header"></header>
+<a href="#target">Contents entry</a> <a href="https://example.com/">Outbound</a>
+<h1 id="target">The target</h1>
+<p>Callout<span class="note">Page note text</span>.</p>
+<div class="slide">
+  <div class="display">
+    <!-- The 400 x 40 source viewport is capped at 300 - 2*24 - 2*12 CSS px. -->
+    <svg xmlns="http://www.w3.org/2000/svg" width="228" height="22.8" viewBox="0 0 400 40" role="img" aria-label="Equation and proof marker">
+      <rect x="0" y="0" width="24" height="40" fill="red"/>
+      <rect x="340" y="0" width="24" height="40" fill="blue"/>
+      <rect x="376" y="8" width="24" height="24" fill="green"/>
+    </svg>
+  </div>
+  <span>Fixed slide position</span>
+</div>
+<table><thead><tr><th>Table header</th></tr></thead><tbody>
+<tr><td>Row 01</td></tr><tr><td>Row 02</td></tr><tr><td>Row 03</td></tr>
+<tr><td>Row 04</td></tr><tr><td>Row 05</td></tr><tr><td>Row 06</td></tr>
+<tr><td>Row 07</td></tr><tr><td>Row 08</td></tr><tr><td>Row 09</td></tr>
+</tbody></table>
+</html>
