@@ -62,8 +62,35 @@ def workflow(name, branches):
     path = f".github/workflows/{name}.yml"
     data = yaml.load((ROOT / path).read_text(), Loader=yaml.BaseLoader)
     assert data["on"] == {"pull_request": "", "push": {"branches": branches}}
-    assert set(data["jobs"]) == {k for k, v in cases.items() if v["source"] == path}
+    tool["check_workflow"](ROOT / path, [c for c in cases.values() if c["source"] == path])
     return data
+
+
+@pytest.mark.parametrize("job, removed", [
+    ("test", "3.13"),
+    ("test", "3.12"),
+    ("test", "uv run pytest -q\n"),
+    ("native-pdf", "cargo test --locked --workspace"),
+    ("native-core", "python crates/scriptorium-core/tests/compare.py"),
+    ("native-dev", "python -B crates/scriptorium/tests/dev-browser.py"),
+    ("archives", "python crates/scriptorium/tests/dist-update.py"),
+    ("cargo-package", "python crates/scriptorium/tests/dist-cargo.py"),
+    ("linux-offline", "bash crates/scriptorium/tests/dist-smoke.sh"),
+    ("combined-installers", "sh -n target/distrib/scriptorium-cli-installer.sh"),
+])
+def test_workflow_omission(tmp_path, job, removed):
+    source = cases[job]["source"]
+    data = yaml.load((ROOT / source).read_text(), Loader=yaml.BaseLoader)
+    definition = data["jobs"][job]
+    if removed in ("3.12", "3.13"):
+        definition["strategy"]["matrix"]["python"].remove(removed)
+    else:
+        step, = [s for s in definition["steps"] if removed in s.get("run", "")]
+        step["run"] = step["run"].replace(removed, "")
+    path = tmp_path / "workflow.yml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match=f"(matrix changed for|command in) {job}"):
+        tool["check_workflow"](path, [c for c in cases.values() if c["source"] == source])
 
 
 def test_browser_release_only():

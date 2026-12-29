@@ -9,9 +9,11 @@ import subprocess
 import tempfile
 import tomllib
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tools/qualification.json"
-MANIFEST_SHA256 = "0de908aec75b1947442de96dd0218e25f9a71566569728986c61bc00e48b5e32"
+MANIFEST_SHA256 = "63b2edeff0c518d7764223ae33d017e99364b4823f786ad52aae1cec18a48a15"
 
 
 def git(*args):
@@ -70,6 +72,36 @@ def fixtures(root, seed):
     return {"chapters": len(names), "words": words}
 
 
+def check_workflow(path, cases):
+    try:
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+    except yaml.YAMLError as error:
+        raise ValueError(f"Invalid workflow {path}: {error}") from error
+    jobs = (workflow or {}).get("jobs", {})
+    if set(jobs) != {case["id"] for case in cases}:
+        raise ValueError(f"Qualification jobs changed in {path}")
+    for case in cases:
+        name = case["id"]
+        job = jobs[name]
+        matrix = job.get("strategy", {}).get("matrix")
+        if matrix != case.get("matrix") or job.get("runs-on") != case["runs-on"]:
+            raise ValueError(f"Qualification matrix changed for {name}")
+        steps = job.get("steps", [])
+        if name == "test" and not any(
+            step.get("with", {}).get("python-version") == "${{ matrix.python }}" for step in steps
+        ):
+            raise ValueError("The test job must use the Python matrix.")
+        commands = set()
+        for step in steps:
+            # Join shell continuations before matching complete invocations.
+            script = step.get("run", "").replace("\\\n", " ")
+            for line in script.splitlines():
+                commands.add((step.get("if"), " ".join(line.split())))
+        for required in case["commands"]:
+            if (required.get("if"), required["run"]) not in commands:
+                raise ValueError(f"Missing qualification command in {name}: {required['run']}")
+
+
 def check_sources(manifest):
     base, oracle = manifest["baseline"], manifest["oracle"]
     native = tomllib.loads(git("show", f"{base}:Cargo.toml"))["workspace"]["package"]
@@ -95,6 +127,12 @@ def check_sources(manifest):
     changed += git("diff", "--name-only", oracle, "--", *sorted(examples))
     if changed:
         raise ValueError(f"Matrix sources changed: {changed}")
+    workflows = {}
+    for case in manifest["cases"]:
+        if "commands" in case:
+            workflows.setdefault(case["source"], []).append(case)
+    for source, cases in workflows.items():
+        check_workflow(ROOT / source, cases)
     return len(examples)
 
 

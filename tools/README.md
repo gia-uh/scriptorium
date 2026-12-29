@@ -21,8 +21,8 @@ The comparison checks exit statuses, diagnostics, exported bytes, web artifacts,
 
 ## Native compatibility inventory
 
-The S09 inventory uses a full Git checkout. Python 3.12 or later reads the
-pinned archives without installing the oracle or running a candidate.
+The S09 inventory uses a full Git checkout. Python 3.12 or later with
+PyYAML reads the pinned archives without installing the oracle or running a candidate.
 
 ```bash
 python3 tools/qualify.py inventory
@@ -39,7 +39,9 @@ The first command reports the following counts on a clean checkout.
 The second command creates a new directory with `inventory.json` and the
 generated sources. Each row identifies the input, its dimensions, byte count
 and digest. Multiple cases can share an input. Workflow rows measure the
-workflow definition. The digest covers sorted file names relative to the
+workflow definition. The inventory checks each job against the pinned runner,
+matrix, suite commands and step conditions before counting it as available.
+The digest covers sorted file names relative to the
 input's parent, each followed by a zero byte and the binary SHA-256 digest
 of its contents. The report records the checkout revision and the SHA-256
 of `tools/qualification.json`. Changes to the case roster, seed or expected
