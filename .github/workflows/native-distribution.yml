@@ -1,9 +1,14 @@
 name: native distribution
 on:
   pull_request:
+  push:
+    branches: ['release/**']
 
 permissions:
   contents: read
+
+env:
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   archives:
@@ -34,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
@@ -42,8 +47,6 @@ jobs:
         with: { python-version: "3.12" }
       - name: Record build environment
         shell: bash
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse HEAD
@@ -72,6 +75,12 @@ jobs:
           "$dist" build --artifacts local --target "$TARGET" --output-format json \
             > "$RUNNER_TEMP/local-dist-manifest.json"
           cp "$RUNNER_TEMP/local-dist-manifest.json" "target/distrib/$TARGET-dist-manifest.json"
+          python - "$TARGET" "$EXPECTED_HEAD" <<'PYTHON'
+          import hashlib, pathlib, sys
+          path = pathlib.Path(f"target/distrib/{sys.argv[1]}-dist-manifest.json")
+          digest = hashlib.sha256(path.read_bytes()).hexdigest()
+          path.with_suffix(".revision").write_bytes(f"{sys.argv[2]} {digest}\n".encode())
+          PYTHON
           "$dist" build --artifacts global
       - name: Add ownership receipts to the generated installers
         run: python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
@@ -86,6 +95,7 @@ jobs:
             target/distrib/*.zip
             target/distrib/*.sha256
             target/distrib/*-dist-manifest.json
+            target/distrib/*-dist-manifest.revision
             target/distrib/*installer.*
             target/distrib/scriptorium.rb
           retention-days: 7
@@ -112,8 +122,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Verify the source revision
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
@@ -136,15 +149,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: Verify the source revision
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - uses: actions/download-artifact@v4
         with:
           name: dist-x86_64-unknown-linux-gnu
           path: ${{ runner.temp }}/dist-archive
       - name: Run the Jammy-built executable in a clean offline runtime
         run: |
+          manifest="$RUNNER_TEMP/dist-archive/x86_64-unknown-linux-gnu-dist-manifest"
+          digest=$(sha256sum < "$manifest.json")
+          test "$(cat "$manifest.revision")" = "$EXPECTED_HEAD ${digest%% *}"
           bash crates/scriptorium/tests/dist-linux-offline.sh \
             "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" \
             "${{ matrix.version }}"
@@ -176,8 +195,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Verify the source revision
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - uses: actions/download-artifact@v4
@@ -194,6 +216,9 @@ jobs:
           mkdir -p target/distrib
           for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
             source="$RUNNER_TEMP/native-archives/dist-$target"
+            manifest="$source/$target-dist-manifest"
+            digest=$(sha256sum < "$manifest.json")
+            test "$(cat "$manifest.revision")" = "$EXPECTED_HEAD ${digest%% *}"
             extension=tar.gz
             if test "$target" = x86_64-pc-windows-msvc; then extension=zip; fi
             archive="scriptorium-cli-$target.$extension"

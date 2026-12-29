@@ -1,0 +1,16 @@
+rules:
+  - name: T0 and T1 cover each public example document
+    severity: error
+    extract:
+      paths: examples/*.md
+    require:
+      in: tools/qualification.json
+      as: mention
+  - name: T1, T2 and T3 preserve the qualification job roster
+    severity: error
+    extract:
+      file: .github/workflows/*.yml
+      yaml_keys: jobs
+    require:
+      in: tools/qualification.json
+      as: mention
