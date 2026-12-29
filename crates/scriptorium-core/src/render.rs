@@ -331,10 +331,19 @@ impl<'a> Compiler<'a> {
         let origin = self
             .prepared
             .origin(self.input, base + span.start..base + span.end);
+        // Pulldown starts an indented code block after its structural indent.
+        let source_start = if matches!(
+            events[0].0,
+            Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Indented))
+        ) {
+            text[..span.start].rfind('\n').map_or(0, |at| at + 1)
+        } else {
+            span.start
+        };
         let mut block = Block {
             source_range: self
                 .prepared
-                .raw_range(self.input, base + span.start..base + span.end),
+                .raw_range(self.input, base + source_start..base + span.end),
             origin,
             ..Block::default()
         };
@@ -1154,6 +1163,19 @@ pub(crate) fn slides(publication: &Publication) -> Vec<(&str, Vec<&Block>)> {
 }
 
 impl Block {
+    /// Mapped HTML reserves the marker for the enclosing block.
+    pub fn assign_output_id(&mut self, id: usize) -> Result<()> {
+        if crate::html::start_tags(&self.html)
+            .any(|tag| crate::html::attr(&tag, b"data-source-id").is_some())
+        {
+            return Err(
+                "Mapped HTML reserves the data-source-id attribute for block identifiers.".into(),
+            );
+        }
+        self.output_id = Some(id);
+        Ok(())
+    }
+
     pub(crate) fn source_attribute(&self) -> String {
         self.output_id
             .map_or_else(String::new, |id| format!(" data-source-id=\"{id}\""))

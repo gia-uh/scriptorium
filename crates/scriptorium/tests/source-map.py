@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from hashlib import sha256
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -17,6 +18,22 @@ def digest(path):
 def check(condition, detail):
     if not condition:
         raise AssertionError(detail)
+
+
+class Markers(HTMLParser):
+    def __init__(self, markup):
+        super().__init__()
+        self.ids = []
+        self.anchors = {}
+        self.feed(markup.decode())
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        for key, value in attrs:
+            if key == "data-source-id":
+                self.ids.append(int(value))
+                if "id" in dict(attrs):
+                    self.anchors[dict(attrs)["id"]] = int(value)
 
 
 def verify(report, root, paths, passages):
@@ -69,8 +86,8 @@ def exercise(binary, root):
     blocks = verify(report, root, paths, passages)
     markup = output.read_bytes()
     check(b"expanded" in markup and b'#chap-a"' in markup and b"cite-1" in markup, markup[-1200:])
-    ids = re.findall(rb' data-source-id="(\d+)"', markup)
-    check(list(map(int, ids)) == list(range(len(blocks))) == [b["id"] for b in blocks], ids)
+    ids = Markers(markup).ids
+    check(ids == list(range(len(blocks))) == [b["id"] for b in blocks], ids)
     check(re.sub(rb' data-source-id="\d+"', b"", markup) == before, "HTML drift")
     check((mapped.stdout, mapped.stderr) == (plain.stdout, plain.stderr), "CLI drift")
     for key, value in [("start", blocks[1]["source"]["start"] + 1), ("path", paths[1])]:
@@ -86,8 +103,33 @@ def exercise(binary, root):
     check([o["name"] for o in site["outputs"]] == ["reader", "manual"], site)
     for edition in site["outputs"]:
         html = b"".join(p.read_bytes() for p in (root / edition["name"]).rglob("*.html"))
-        found = sorted(map(int, re.findall(rb' data-source-id="(\d+)"', html)))
+        found = sorted(Markers(html).ids)
         check(found and found == [b["id"] for b in edition["blocks"]], (edition, found))
+    (root / "part.md").write_bytes(b"# Part {.part}\n\n# Chapter\n\nBody.")
+    run("render", "part.md", "--format", "docs", "--source-map", "part.json")
+    parts = json.loads((root / "part.json").read_bytes())["outputs"][0]["blocks"]
+    pages = Markers(b"".join(p.read_bytes() for p in (root / "part").glob("*.html")))
+    check(sorted(pages.ids) == [b["id"] for b in parts], (pages.ids, parts))
+    check(pages.anchors.get("part") == parts[0]["id"] and parts[0]["source"]["end"] == 14, parts)
+
+    (root / "inline.md").write_bytes(b'<span DATA-source-id=1>Intro</span>\n\nBody.')
+    inline = ["render", "inline.md", "--html"]
+    run(*inline)
+    original = (root / "inline.html").read_bytes()
+    check(Markers(original).ids == [1], original[-500:])
+    run(*inline, "--source-map", "inline.json", success=False)
+    conflict = json.loads((root / "inline.json").read_bytes())
+    check(not conflict["success"] and not conflict["outputs"], conflict)
+    check(any(d["code"] == "render_error" and "data-source-id" in d["message"]
+              for d in conflict["diagnostics"]), conflict)
+    check((root / "inline.html").read_bytes() == original, "Failed render replaced ordinary HTML")
+
+    (root / "code.md").write_bytes('    café\n    bar\n\nTail.'.encode())
+    run("render", "code.md", "--html", "--source-map", "code.json")
+    code = json.loads((root / "code.json").read_bytes())["outputs"][0]["blocks"]
+    check(Markers((root / "code.html").read_bytes()).ids == [b["id"] for b in code], code)
+    check([(b["source"]["start"], b["source"]["end"]) for b in code] == [(0, 17), (19, 24)], code)
+
     (root / "bad.md").write_text("![Missing](absent.png)\n")
     run("render", "bad.md", "--html", "--source-map", "bad.json", success=False)
     error = json.loads((root / "bad.json").read_bytes())
@@ -97,6 +139,7 @@ def exercise(binary, root):
     printed = json.loads((root / "print.json").read_bytes())["outputs"][0]
     check(printed["format"] == "pdf" and printed["blocks"][0]["source"]["end"] == 5, printed)
     check((root / "single.pdf").read_bytes().startswith(b"%PDF-"), printed)
+    print("1 part anchor, 1 reserved attribute rejected, 1 indented UTF-8 range")
     print(f"CLI SHA256 {digest(binary)}")
     print(f"{len(paths)} occurrences, {len(blocks)} blocks, 4 formats, 2 rejected mutations, 1 missing asset")
 

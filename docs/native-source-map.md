@@ -28,12 +28,15 @@ The version 1 object records the following fields.
 
 Each visible content block has a numeric id unique within the report.
 The HTML wrapper carries that number in data-source-id. The reader and docs
-editions retain it across pages. PDF records use logical block order and omit
+editions retain it across pages. A heading-only part in docs carries its
+marker on the fragment anchor in the neighboring page. Mapped HTML reserves
+data-source-id for these markers. An authored attribute with that name
+causes a render_error before the CLI writes the edition. PDF records use logical block order and omit
 page coordinates. Layout breaks and navigation controls have no editable text.
 
 A recoverable block has generated=false. Its source repeats the source identity
 and adds start and end. The interval [start, end) counts original UTF-8 bytes
-including internal CRLF pairs. It excludes terminating newlines. An editor
+including internal CRLF pairs and the initial indentation of indented code. It excludes terminating newlines. An editor
 checks the file digest before slicing. Variables and citations map to authored
 syntax. A rendered character offset does not identify a source byte.
 Generated blocks such as appended references and execution results carry

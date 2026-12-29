@@ -42,7 +42,7 @@ pub(crate) fn render(input: Input, mut request: Request<'_>) -> Result<()> {
             request.execution,
         )?;
         if let Some(report) = request.report {
-            report.edition(&mut publication, "html", "html");
+            report.edition(&mut publication, "html", "html")?;
         }
         fs::write(&path, publication.html()?)?;
         println!("rendered {}", path.display());
@@ -176,7 +176,7 @@ fn build(
             &markers,
         )?;
         if let Some(report) = report {
-            report.edition(&mut publication, name.unwrap_or(format), format);
+            report.edition(&mut publication, name.unwrap_or(format), format)?;
         }
         let site = scriptorium_core::web::build(&publication, spec, format == "html", downloads)?;
         site.write(path)?;
@@ -204,7 +204,7 @@ fn build(
     };
     let mut publication = compile(input, &options, execution, &markers)?;
     if let Some(report) = &mut report {
-        report.edition(&mut publication, name.unwrap_or(format), format);
+        report.edition(&mut publication, name.unwrap_or(format), format)?;
     }
     let asset_root = print_asset_root(&publication, &root)?;
     if asset_root != root {

@@ -48,7 +48,12 @@ impl Report {
         Ok(())
     }
 
-    pub fn edition(&mut self, publication: &mut Publication, name: &str, format: &str) {
+    pub fn edition(
+        &mut self,
+        publication: &mut Publication,
+        name: &str,
+        format: &str,
+    ) -> Result<()> {
         let mut blocks = Vec::new();
         for block in &mut publication.blocks {
             if block.html.trim().is_empty() {
@@ -57,7 +62,7 @@ impl Report {
             let id = self.next_id;
             self.next_id += 1;
             if format != "pdf" {
-                block.output_id = Some(id);
+                block.assign_output_id(id)?;
             }
             let source =
                 block
@@ -77,6 +82,7 @@ impl Report {
         }
         self.outputs
             .push(json!({"name":name, "format":format, "blocks":blocks}));
+        Ok(())
     }
 
     pub fn diagnostic(&mut self, severity: &str, name: Option<&str>, message: &str) {
