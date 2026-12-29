@@ -8,7 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) struct Request {
+pub(crate) struct Request<'a> {
+    pub report: Option<&'a mut crate::source_map::Report>,
     pub source: PathBuf,
     pub project: bool,
     pub output: Option<PathBuf>,
@@ -19,7 +20,10 @@ pub(crate) struct Request {
     pub execution: Option<Execution>,
 }
 
-pub(crate) fn render(input: Input, request: Request) -> Result<()> {
+pub(crate) fn render(input: Input, mut request: Request<'_>) -> Result<()> {
+    if let Some(report) = &mut request.report {
+        report.identify(&input)?;
+    }
     let theme = if request.project { None } else { request.theme };
     if request.html {
         let path = request.output.unwrap_or_else(|| {
@@ -29,7 +33,7 @@ pub(crate) fn render(input: Input, request: Request) -> Result<()> {
                 request.source.with_extension("html")
             }
         });
-        let publication = compile_with_execution(
+        let mut publication = compile_with_execution(
             input,
             &Options {
                 theme,
@@ -37,6 +41,9 @@ pub(crate) fn render(input: Input, request: Request) -> Result<()> {
             },
             request.execution,
         )?;
+        if let Some(report) = request.report {
+            report.edition(&mut publication, "html", "html");
+        }
         fs::write(&path, publication.html()?)?;
         println!("rendered {}", path.display());
         warnings(&publication);
@@ -58,6 +65,7 @@ pub(crate) fn render(input: Input, request: Request) -> Result<()> {
             &Value::Null,
             theme,
             request.execution,
+            request.report,
         );
     }
 
@@ -129,6 +137,7 @@ pub(crate) fn render(input: Input, request: Request) -> Result<()> {
                 spec,
                 None,
                 request.execution,
+                request.report.as_deref_mut(),
             )?;
         }
     }
@@ -151,10 +160,11 @@ fn build(
     spec: &Value,
     theme: Option<String>,
     execution: Option<Execution>,
+    mut report: Option<&mut crate::source_map::Report>,
 ) -> Result<()> {
     let (markers, downloads) = crate::checkpoint::prepare(&input, format != "pdf")?;
     if format != "pdf" {
-        let publication = scriptorium_core::compile_edition(
+        let mut publication = scriptorium_core::compile_edition(
             input,
             &Options {
                 theme,
@@ -165,6 +175,9 @@ fn build(
             execution,
             &markers,
         )?;
+        if let Some(report) = report {
+            report.edition(&mut publication, name.unwrap_or(format), format);
+        }
         let site = scriptorium_core::web::build(&publication, spec, format == "html", downloads)?;
         site.write(path)?;
         let bytes = site.files.values().map(Vec::len).sum::<usize>();
@@ -189,7 +202,10 @@ fn build(
     } else {
         scriptorium_core::compile_edition
     };
-    let publication = compile(input, &options, execution, &markers)?;
+    let mut publication = compile(input, &options, execution, &markers)?;
+    if let Some(report) = &mut report {
+        report.edition(&mut publication, name.unwrap_or(format), format);
+    }
     let asset_root = print_asset_root(&publication, &root)?;
     if asset_root != root {
         let prefix = root.strip_prefix(&asset_root)?;
@@ -206,6 +222,9 @@ fn build(
     println!("{prefix}{} — {pages} page(s)", path.display());
     warnings(&publication);
     for diagnostic in pdf.diagnostics {
+        if let Some(report) = &mut report {
+            report.diagnostic("warning", Some(name.unwrap_or(format)), &diagnostic.message);
+        }
         eprintln!("  ⚠ {}", diagnostic.message);
     }
     Ok(())
@@ -402,6 +421,7 @@ mod tests {
             render(
                 Input::load(&manifest)?,
                 Request {
+                    report: None,
                     source: manifest.clone(),
                     project: true,
                     output: Some(output.clone()),
@@ -472,6 +492,7 @@ mod tests {
         let result = render(
             Input::load(project.join("book.yaml"))?,
             Request {
+                report: None,
                 source: project.join("book.yaml"),
                 project: true,
                 output: Some(print_path.clone()),

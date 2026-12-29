@@ -70,6 +70,10 @@ pub struct Heading {
 
 #[derive(Debug, Default)]
 pub struct Block {
+    /// Half-open range in the original file identified by origin. Generated
+    /// blocks can retain a diagnostic origin without an editable range.
+    pub source_range: Option<std::ops::Range<usize>>,
+    pub output_id: Option<usize>,
     pub html: String,
     pub origin: Option<Origin>,
     pub heading: Option<Heading>,

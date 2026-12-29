@@ -244,6 +244,10 @@ impl<'a> Compiler<'a> {
                     blocks.push(RenderedBlock {
                         block: Block {
                             html,
+                            source_range: self.prepared.raw_range(
+                                self.input,
+                                offset + node.range.start..offset + node.range.end,
+                            ),
                             master: master.map(str::to_owned),
                             keep,
                             origin,
@@ -328,6 +332,9 @@ impl<'a> Compiler<'a> {
             .prepared
             .origin(self.input, base + span.start..base + span.end);
         let mut block = Block {
+            source_range: self
+                .prepared
+                .raw_range(self.input, base + span.start..base + span.end),
             origin,
             ..Block::default()
         };
@@ -1020,7 +1027,7 @@ pub(crate) fn document(
         if chapter.is_some_and(|(blocks, _)| blocks.binary_search(&index).is_err()) {
             continue;
         }
-        let origin = preview_origin(marker, index);
+        let origin = preview_origin(marker, index) + &block.source_attribute();
         if block.page_break {
             out.push_str("<div class=\"pagebreak\"></div>");
         } else if let Some(title) = &block.contents {
@@ -1146,6 +1153,13 @@ pub(crate) fn slides(publication: &Publication) -> Vec<(&str, Vec<&Block>)> {
     slides
 }
 
+impl Block {
+    pub(crate) fn source_attribute(&self) -> String {
+        self.output_id
+            .map_or_else(String::new, |id| format!(" data-source-id=\"{id}\""))
+    }
+}
+
 fn preview_origin(marker: Option<&str>, index: usize) -> String {
     marker.map_or_else(String::new, |marker| {
         format!(" data-preview-source=\"{}-{index}\"", escape(marker))
@@ -1196,7 +1210,15 @@ fn emit_slides(
                     block.html
                 ));
             } else {
-                out.push_str(&block.html);
+                if block.output_id.is_some() {
+                    out.push_str(&format!(
+                        "<div{}>{}</div>",
+                        block.source_attribute(),
+                        block.html
+                    ));
+                } else {
+                    out.push_str(&block.html);
+                }
             }
         } else {
             out.push_str(&format!(
@@ -1215,7 +1237,7 @@ fn emit_slides(
                             .unwrap();
                         preview_origin(Some(marker), index)
                     } else {
-                        String::new()
+                        block.source_attribute()
                     };
                     out.push_str(&format!("<div class=\"unit\"{origin}>{}</div>", block.html));
                 }

@@ -398,7 +398,10 @@ fn body(
         } else {
             "unit"
         };
-        body.push_str(&format!("<div class=\"{class}\">{fragment}</div>"));
+        body.push_str(&format!(
+            "<div class=\"{class}\"{}>{fragment}</div>",
+            block.source_attribute()
+        ));
     }
     Ok(body)
 }
