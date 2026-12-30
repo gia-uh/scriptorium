@@ -9,7 +9,7 @@ All notable changes to this project are documented here. Format: Keep a Changelo
 - Add the 1.0.0-rc.1 native release candidate for Linux x86-64, macOS arm64
   and Windows x86-64. Document installation from a repository checkout with
   `cargo install --locked --path crates/scriptorium`, its Rust toolchain and
-  Linux `pkg-config`/fontconfig development prerequisites, and the three
+  Linux `pkg-config`/fontconfig development prerequisites, and the four
   documented Umbruch patches kept in `vendor/umbruch/PATCH.md`. No 1.0 release
   or crates.io package is published yet; registry installation is deferred.
 - Report Cargo ownership on `scriptorium self update` and direct Cargo-owned

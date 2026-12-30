@@ -37,9 +37,10 @@ sudo apt-get install pkg-config libfontconfig1-dev build-essential
 macOS builds use the Xcode command-line tools; Windows builds use the MSVC build
 tools and Windows SDK that the Rust toolchain requires.
 
-The repository vendors its renderer under `vendor/umbruch`. It keeps three
+The repository vendors its renderer under `vendor/umbruch`. It keeps four
 documented patches in `vendor/umbruch/PATCH.md`: per-grapheme font fallback,
-sizing on page-width changes, and justification with non-wrapping whitespace.
+sizing on page-width changes, justification with non-wrapping whitespace
+and Unicode PDF destination names.
 The lockfile resolves those local packages, so a repository build includes the
 patched renderer rather than a stock registry copy. crates.io publication and
 independent registry installation are deferred; do not use

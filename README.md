@@ -68,7 +68,7 @@ compiler and linker. On Linux, install `pkg-config` and fontconfig development
 headers first (for example
 `sudo apt-get install pkg-config libfontconfig1-dev build-essential`); macOS
 uses the Xcode command-line tools and Windows uses the MSVC build tools. The
-repository vendors its renderer under `vendor/umbruch` with three patches
+repository vendors its renderer under `vendor/umbruch` with four patches
 documented in [`vendor/umbruch/PATCH.md`](vendor/umbruch/PATCH.md); the lockfile
 resolves those local sources, not a registry package. crates.io publication and
 registry installation are deferred; do not use `cargo install scriptorium-cli`.
