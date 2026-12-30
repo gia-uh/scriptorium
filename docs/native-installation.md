@@ -162,5 +162,48 @@ require a separately prepared earlier installation with the same trust root.
 
 ```bash
 uv run --with cryptography==46.0.5 python tools/native_release.py verify target/distrib
-uv run --with cryptography==46.0.5 python tools/qualify.py published --tag v1.0.0 --output fetched
+uv run --with cryptography==46.0.5 python tools/qualify.py published --tag v1.0.0 --drills evidence --output fetched
 ```
+
+### Production drill evidence
+
+The published selector runs from the tagged checkout on each clean target.
+It verifies the downloaded files and runs the local archive checks. It also
+requires signed observations from separate production drills on all three
+targets. The release coordinator pins the independent witness's 32-byte
+Ed25519 public key as hex in `tools/drill-public.hex` before tagging. The
+witness reviews the actual commands and results on the disposable hosts,
+removes private data and signs the exact UTF-8 bytes of `evidence/drills.json`.
+The raw signature goes in `evidence/drills.json.sig`. Staging runs and PR
+archives cannot substitute for these observations.
+
+The JSON object has schema `scriptorium-drills-v1`, the full commit SHA in
+`revision`, the release `tag`, and lowercase SHA-256 fields `public_sha256`,
+`manifest_sha256` and `signature_sha256` for the raw production public key,
+published manifest and detached signature. Its `hosts` object maps each
+manifest target triple to the following fields.
+
+* `system` records the OS and version. `installer_sha256` identifies the
+  downloaded shell or PowerShell installer.
+* `previous` records `version`, `exe_sha256` and `receipt_sha256` for an
+  earlier stable build prepared with the production key and installer receipt.
+* `cases` maps each name below to its sanitized `command`, observed `output`,
+  integer `status` and `sha256`. Each digest identifies the resulting
+  executable unless the table specifies a different object.
+
+| Case | Status | Observation |
+| --- | --- | --- |
+| `clean_install` | 0 | The published installer puts the signed image in a clean prefix. |
+| `output_replay` | 0 | The installed CLI passes the changed selector and output checks. |
+| `previous_production` | 0 | The previous image's internal update probe reports production origins and the same `public_sha256`. |
+| `native_fetch` | 0 | The observer verifies the native client's downloaded archive digest and records the fetched `manifest_sha256` and `signature_sha256` during the upgrade. |
+| `upgrade` | 0 or 3 | The older client's self update installs the signed image. Windows reports 3 and the witness records the starting image digest at handoff. |
+| `pending_completion` | 0 | The Windows client consumes the helper result and reports the new image. |
+| `interrupted_recovery` | 0 | The witness interrupts a separate update after journal creation and verifies that restart completes installation. |
+| `verified_reinstall` | 0 | The operator reinstalls from the verified published archive and checks the resulting image. |
+| `invalid_signature` | 1 | An isolated invalid signature leaves the previous image and its `receipt_sha256` unchanged. |
+
+The witness includes the interruption and recovery transcript in one output.
+The selector retains the signed report beside the downloaded archives.
+The synthetic test in `tests/test_native_release.py` constructs a complete
+example and checks that every missing case stops verification.

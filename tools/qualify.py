@@ -276,6 +276,7 @@ def main():
     parser.add_argument("command", choices=["inventory", "changed", "full", "published"])
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/scriptorium")
     parser.add_argument("--tag")
+    parser.add_argument("--drills", type=Path, help="Directory with signed production drill evidence")
     parser.add_argument("--output", type=Path, help="New directory for fixtures and inventory.json")
     parser.add_argument("--require-complete", action="store_true", help="Fail on missing external inputs")
     args = parser.parse_args()
@@ -287,7 +288,9 @@ def main():
                 output.mkdir()
             if args.command == "published":
                 from native_release import published
-                published(args.tag, output)
+                if not args.drills or not args.output:
+                    parser.error("The published check requires --drills and --output.")
+                published(args.tag, output, args.drills)
                 return False
             report = inventory(manifest, output)
             if args.command != "inventory":
