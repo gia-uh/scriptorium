@@ -54,3 +54,7 @@ The executable contract test builds synthetic inputs in a temporary directory.
 cargo build --locked -p scriptorium-cli
 python3 crates/scriptorium/tests/source-map.py target/debug/scriptorium
 ```
+
+The [frozen release contract](native-installation.md#frozen-release-evidence)
+defines the additional per-output freeze records, diagnostic codes and the
+report's release decision.

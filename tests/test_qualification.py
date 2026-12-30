@@ -117,6 +117,10 @@ def test_distribution_revision_and_platforms():
         assert checkout["with"]["persist-credentials"] == "false"
         assert any('test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"' in s.get("run", "")
                    for s in job["steps"])
+    offline = jobs["linux-offline"]["steps"]
+    runtime = next(i for i, step in enumerate(offline) if "dist-linux-offline.sh" in step.get("run", ""))
+    assert any(step.get("uses") == "actions/setup-python@v5" and "if" not in step
+               and step["with"]["python-version"] == "3.12" for step in offline[:runtime])
     assert jobs["linux-offline"]["strategy"]["matrix"]["version"] == ["22.04", "24.04", "26.04"]
     assert {row["target"] for row in jobs["archives"]["strategy"]["matrix"]["include"]} == {
         "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc",
@@ -151,3 +155,25 @@ def test_manifest_provenance(tmp_path):
         assert verify("456").returncode != 0
         path.write_text('{"changed":true}')
         assert verify("123").returncode != 0
+
+
+def test_generated_blog_repeatability(tmp_path, monkeypatch):
+    import shutil
+
+    cli = Path(shutil.which("scriptorium"))
+    tool["fixtures"](tmp_path, manifest["seed"])
+    directory = tmp_path / "blog"
+    path = directory / "out.html"
+
+    def render(seed):
+        monkeypatch.setenv("PYTHONHASHSEED", seed)
+        monkeypatch.setenv("PYTHONHOME", str(tmp_path / "unrelated"))
+        path.unlink(missing_ok=True)
+        tool["render_generated"](cli, directory, "post.md", path).check_returncode()
+        return tool["measure"](path)
+
+    signature = render("1")
+    assert render("2") == signature
+    with (directory / "post.md").open("a") as source:
+        source.write("\nThe instrument detected a change.\n")
+    assert render("2") != signature

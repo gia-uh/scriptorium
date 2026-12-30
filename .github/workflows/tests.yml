@@ -53,6 +53,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with: { python-version: "3.12" }
       - run: uv run --locked python tools/qualify.py inventory
+      - run: uv run --locked --with cryptography==46.0.5 pytest -q tests/test_native_release.py
       - run: cargo test --locked -p scriptorium-core
       - run: cargo build --locked -p scriptorium-core --example compile
       - run: cargo build --locked -p scriptorium-cli
@@ -117,3 +118,4 @@ jobs:
           python -m pip install playwright==1.64.0
           python -m playwright install --with-deps chromium
           python -B crates/scriptorium/tests/dev-browser.py ${{ matrix.binary }}
+          python crates/scriptorium/tests/reader-position.py ${{ matrix.binary }}

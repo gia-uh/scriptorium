@@ -142,7 +142,10 @@ def main(evidence):
             cwd=root, env=env, log=evidence / "install.log",
         )
         binary = install_root / "bin" / ("scriptorium.exe" if os.name == "nt" else "scriptorium")
-        assert "scriptorium 1.0.0-rc.1" in command(
+        import dist_profile
+        dist_profile.check(lambda *args: subprocess.run([binary, *args], cwd=root, env=env,
+                           capture_output=True, text=True, timeout=30), "x86_64-unknown-linux-gnu")
+        assert f"scriptorium {dist_profile.VERSION}" in command(
             [binary, "--version"], cwd=root, env=env, log=evidence / "version.log",
         )
         test_env = dict(env, CARGO_INSTALL_ROOT=str(install_root), PATH="")

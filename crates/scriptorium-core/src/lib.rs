@@ -93,6 +93,7 @@ pub struct Asset {
 
 #[derive(Debug)]
 pub struct Publication {
+    pub freeze: Vec<serde_json::Value>,
     pub input: Input,
     pub blocks: Vec<Block>,
     pub code: Vec<Code>,
@@ -464,7 +465,7 @@ fn compile_with_evaluation(
         .into_iter()
         .map(|rendered| (rendered.block, rendered.asset_origins))
         .unzip();
-    context.finish_execution()?;
+    let freeze = context.finish_execution()?;
     let code = context.code;
     media::link_audio(
         &mut blocks,
@@ -483,6 +484,7 @@ fn compile_with_evaluation(
     }
     let targets = publication::build_targets(&blocks);
     let mut publication = Publication {
+        freeze,
         input,
         blocks,
         code,

@@ -240,7 +240,8 @@ def build(dist, repo, target, evidence, key, api, assets):
                     )
                     file.write_bytes(config.encode("utf-8"))
                 else:
-                    file.write_bytes(original.replace(b"1.0.0-rc.1", version.encode()))
+                    from dist_profile import staging_version
+                    file.write_bytes(staging_version(file, original, version))
             artifact_root = evidence / label
             artifact_root.mkdir()
             manifest = artifact_root / "local-dist-manifest.json"

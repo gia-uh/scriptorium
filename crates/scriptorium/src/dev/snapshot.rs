@@ -920,13 +920,14 @@ mod tests {
         let watch = Watch::new().unwrap();
         let snapshot = Snapshot::capture(&source, &runtime, None, &watch).unwrap();
         let before = watch.drain().unwrap();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         assert!(before.is_empty());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
-            // FSEvents can deliver a batch from initial fixture activity after
-            // registration. Confirm coverage and the captured baseline before
-            // inducing a later edit within the comparison.
+            // FSEvents can batch fixture activity. ReadDirectoryChangesW also
+            // covers ancestor entries such as the shared temporary directory.
+            // Verify every captured input and reject any lost coverage before
+            // testing the edit that happens after the last read.
             use super::super::watch::Observation;
             assert!(before.iter().all(|event| *event == Observation::Change));
             assert!(snapshot.verify(&original).unwrap());
@@ -950,7 +951,9 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert!(!watch.drain().unwrap().is_empty());
         #[cfg(any(target_os = "macos", windows))]
-        super::super::native_tests::observed(&watch, |_| true);
+        super::super::native_tests::observed(&watch, |event| {
+            *event == super::super::watch::Observation::Change
+        });
         assert!(!snapshot.verify(&original).unwrap());
     }
 
