@@ -177,3 +177,14 @@ def test_generated_blog_repeatability(tmp_path, monkeypatch):
     with (directory / "post.md").open("a") as source:
         source.write("\nThe instrument detected a change.\n")
     assert render("2") != signature
+
+
+@pytest.mark.parametrize("job", ["native-dev", "archives"])
+def test_release_job_rejects_pr_only_condition(tmp_path, job):
+    source = cases[job]["source"]
+    data = yaml.safe_load((ROOT / source).read_text())
+    data["jobs"][job]["if"] = "github.event_name == 'pull_request'"
+    path = tmp_path / "workflow.yml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match=f"job condition changed for {job}"):
+        tool["check_workflow"](path, [c for c in cases.values() if c["source"] == source])

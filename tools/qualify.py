@@ -89,6 +89,9 @@ def check_workflow(path, cases):
     for case in cases:
         name = case["id"]
         job = jobs[name]
+        expected_if = "always()" if name in {"linux-offline", "combined-installers"} else None
+        if job.get("if") != expected_if:
+            raise ValueError(f"Qualification job condition changed for {name}")
         matrix = job.get("strategy", {}).get("matrix")
         if matrix != case.get("matrix") or job.get("runs-on") != case["runs-on"]:
             raise ValueError(f"Qualification matrix changed for {name}")

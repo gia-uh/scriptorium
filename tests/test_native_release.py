@@ -28,13 +28,34 @@ def test_staging_versions():
             change(path, b"", "1.0.1")
 
 
-def test_wrong_profile():
-    def call(arg):
-        stdout = "scriptorium " + profile["VERSION"] if arg == "--version" else "[]"
-        return subprocess.CompletedProcess([arg], 0, stdout, "")
+@pytest.fixture
+def isolated_profile(tmp_path, monkeypatch):
+    namespace = profile["check"].__globals__
+    monkeypatch.setitem(namespace, "ROOT", tmp_path)
+    monkeypatch.setitem(namespace, "STABLE", True)
+    (tmp_path / "tools").mkdir()
+    return tmp_path / "tools/release-public.hex"
 
+
+def probe(arg):
+    stdout = "scriptorium " + profile["VERSION"] if arg == "--version" else "[]"
+    return subprocess.CompletedProcess([arg], 0, stdout, "")
+
+
+@pytest.mark.parametrize("stable", [False, True])
+def test_wrong_profile(isolated_profile, monkeypatch, stable):
+    monkeypatch.setitem(profile["check"].__globals__, "STABLE", stable)
+    isolated_profile.write_text("42" * 32)
     with pytest.raises(AssertionError):
-        profile["check"](call, "x86_64-unknown-linux-gnu")
+        profile["check"](probe, "x86_64-unknown-linux-gnu")
+
+
+def test_stable_requires_public_key(isolated_profile):
+    with pytest.raises(FileNotFoundError):
+        profile["check"](probe, "x86_64-unknown-linux-gnu")
+    isolated_profile.write_text("42" * 31)
+    with pytest.raises(ValueError, match="32 bytes"):
+        profile["check"](probe, "x86_64-unknown-linux-gnu")
 
 
 def archives(tmp_path):

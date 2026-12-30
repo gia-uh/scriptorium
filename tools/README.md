@@ -33,7 +33,7 @@ python3 tools/qualify.py inventory --require-complete
 The first command reports the following counts on a clean checkout.
 
 ```text
-54/55 inputs available, 13 PDFs expected, 113400 generated words. Qualification remains unverified.
+56/57 inputs available, 13 PDFs expected, 113400 generated words. Qualification remains unverified.
 ```
 
 The second command creates a new directory with `inventory.json` and the
@@ -85,3 +85,24 @@ a written maintainer decision about a representation change or a demonstrated
 oracle defect. The compiler comparison already adjusts escaped markers,
 duplicate headings and inline punctuation. Those adjustments alone confer
 no release approval.
+
+### Private inventory requirements
+
+The current selector cannot read an external inventory. The pending
+`original-matrix` row represents an unknown number of cases. The public
+report cannot establish full coverage even when every public job passes.
+
+A private runner needs a read-only corpus and a separately approved inventory.
+The inventory must identify the original revision, expected case count and
+each case's opaque ID, relative input paths, byte counts, SHA-256 digests,
+render arguments, expected outputs and comparison criteria. The runner must
+verify the inventory digest against an independent approval record and reject
+missing, duplicate, extra or changed inputs and paths outside the corpus.
+
+The runner must record the candidate revision and archive digest, the pinned
+oracle revision, the host and the results for every case. Missing outputs,
+unexecuted cases and unresolved differences block qualification. The private
+record must retain the commands, outputs and decisions for each difference.
+Only approved aggregate counts and an opaque evidence reference belong in
+public CI. The private runner must keep source paths, raw logs, rendered
+documents and the inventory outside public checkouts and artifacts.

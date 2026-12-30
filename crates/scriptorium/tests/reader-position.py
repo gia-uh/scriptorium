@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from threading import Thread
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
 def verify(url, chromium, screenshots):
@@ -55,10 +55,13 @@ def verify(url, chromium, screenshots):
         page.locator("#btn-toc").click()
         page.locator('#toc-list a[data-id="chap-regreso"]').click()
         page.wait_for_function("scriptoriumReader.chapter === 3")
+        # The sliding contents panel can still intercept the next tap.
+        expect(page.locator("#toc")).not_to_be_in_viewport()
         link = page.locator('#book a[href="#chap-faro"]')
         link.evaluate("link => scriptoriumReader.goTo(link)")
         link.click()
         page.wait_for_function("scriptoriumReader.chapter === 1")
+        expect(page.locator("#book #chap-faro")).to_be_in_viewport()
         page.mouse.click(195, 422)
         page.locator("#btn-settings").click()
         page.locator('[data-font="1"]').click()

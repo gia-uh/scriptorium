@@ -42,3 +42,10 @@ rules:
     require:
       in: .github/workflows/tests.yml
       as: mention
+  - name: T1 and T3 exercise the standalone PDF consumer
+    severity: error
+    extract:
+      paths: examples/pdf-consumer/check.py
+    require:
+      in: .github/workflows/tests.yml
+      as: mention
