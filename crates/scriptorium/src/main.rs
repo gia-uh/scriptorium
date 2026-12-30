@@ -66,6 +66,7 @@ fn run() -> Result<u8> {
     let mut test = false;
     let mut no_execute = false;
     let mut frozen = false;
+    let mut policy = None;
     let mut html = false;
     let mut output = None;
     let mut map_path = None;
@@ -81,7 +82,7 @@ fn run() -> Result<u8> {
                     );
                 } else {
                     println!(
-                        "usage: scriptorium {verb} [-h] [-o PATH] [--no-execute | --frozen] [--theme THEME] [--html] [--source-map PATH] [--only NAME] [--format {{pdf,html,docs}}] INPUT\n\n  -h, --help\n  -o PATH, --output PATH\n  --no-execute  do not run code blocks\n  --frozen      use recorded execution results\n  --theme THEME\n  --html        write a single HTML document\n  --source-map PATH  The CLI writes block origins and diagnostics to a new JSON file.\n  --only NAME   build only this project output (repeatable)\n  --format {{pdf,html,docs}}  select a standalone edition (default: pdf)"
+                        "usage: scriptorium {verb} [-h] [-o PATH] [--no-execute | --frozen] [--theme THEME] [--html] [--source-map PATH] [--freeze-policy PATH] [--only NAME] [--format {{pdf,html,docs}}] INPUT\n\n  -h, --help\n  -o PATH, --output PATH\n  --no-execute  do not run code blocks\n  --frozen      use recorded execution results\n  --theme THEME\n  --html        write a single HTML document\n  --freeze-policy PATH  The CLI checks frozen results against trusted JSON with --frozen and --source-map.\n  --source-map PATH  The CLI writes block origins and diagnostics to a new JSON file.\n  --only NAME   build only this project output (repeatable)\n  --format {{pdf,html,docs}}  select a standalone edition (default: pdf)"
                     );
                 }
                 return Ok(0);
@@ -106,6 +107,9 @@ fn run() -> Result<u8> {
             }
             "--test" if tangle && !test => test = true,
             "--no-execute" if !tangle => no_execute = true,
+            "--freeze-policy" if !tangle && policy.is_none() => {
+                policy = Some(argument(&mut args, &arg)?)
+            }
             "--frozen" if !tangle => frozen = true,
             "--only" if !tangle => only.push(argument(&mut args, &arg)?),
             "--source-map" if !tangle && map_path.is_none() => {
@@ -144,7 +148,7 @@ fn run() -> Result<u8> {
     } else {
         Input::load(&source)
     };
-    let input = match loaded {
+    let mut input = match loaded {
         Ok(input) => input,
         Err(error) => {
             if let (Some(mut report), Some(path)) = (report, map_path) {
@@ -158,6 +162,16 @@ fn run() -> Result<u8> {
             return Ok(1);
         }
     };
+    if let Some(path) = policy {
+        if !frozen || report.is_none() {
+            return Err("--freeze-policy requires --frozen and --source-map".into());
+        }
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        if value["version"] != 1 || !value["cells"].is_array() {
+            return Err("Invalid freeze policy".into());
+        }
+        input.freeze_policy = Some(value);
+    }
     let project = matches!(
         source.extension().and_then(|ext| ext.to_str()),
         Some("yaml" | "yml")

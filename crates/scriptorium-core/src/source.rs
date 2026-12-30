@@ -31,6 +31,8 @@ pub struct Origin {
 
 #[derive(Debug, Clone)]
 pub struct Input {
+    /// Caller-supplied evidence. Document metadata cannot authorize a replay.
+    pub freeze_policy: Option<serde_json::Value>,
     pub path: PathBuf,
     pub sha256: Option<String>,
     pub asset_base: PathBuf,
@@ -201,6 +203,7 @@ impl Input {
         let original = raw(&path)?;
         let text = normalize(&original);
         let mut input = Self {
+            freeze_policy: None,
             path: declared.clone(),
             sha256: mapped.then(|| format!("{:x}", Sha256::digest(original.as_bytes()))),
             asset_base,

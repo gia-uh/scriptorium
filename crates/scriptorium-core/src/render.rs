@@ -113,8 +113,9 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    pub fn finish_execution(&mut self) -> Result<()> {
-        self.execution.finish()
+    pub fn finish_execution(&mut self) -> Result<Vec<serde_json::Value>> {
+        self.execution.finish()?;
+        Ok(self.execution.evidence())
     }
 
     pub fn blocks(
@@ -385,7 +386,12 @@ impl<'a> Compiler<'a> {
                 } else if let Some(title) = &code.title {
                     label = format!("<span class=\"code-file\">{}</span>", escape(title));
                 }
-                if code.echo {
+                let output = if code.run {
+                    Some(self.execution.run(&code, self.input, self.warnings)?)
+                } else {
+                    None
+                };
+                if code.echo || (code.run && self.execution.omitted()) {
                     let mut html = escape(&code.source);
                     if let Some(syntax) = SYNTAX.find_syntax_by_token(&code.language) {
                         let mut generator = ClassedHTMLGenerator::new_with_class_style(
@@ -407,8 +413,7 @@ impl<'a> Compiler<'a> {
                         "<div class=\"codeblock\"{lang}>{label}<span class=\"code-src\"><pre class=\"hl\"><code>{html}</code></pre></span></div>"
                     );
                 }
-                if code.run {
-                    let output = self.execution.run(&code, self.input, self.warnings)?;
+                if let Some(output) = output {
                     if !output.is_empty() {
                         let output_source = crate::html::markdown_input(&output, MARKDOWN_OPTIONS);
                         let parsed =

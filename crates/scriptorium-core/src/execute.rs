@@ -175,6 +175,17 @@ impl Evaluation<'_> {
         }
     }
 
+    pub(crate) fn evidence(&mut self) -> Vec<Json> {
+        match self {
+            Self::Execute(session, _) => std::mem::take(&mut session.evidence),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn omitted(&self) -> bool {
+        matches!(self, Self::Execute(session, _) if session.evidence.last().is_some_and(|cell| cell["status"]=="source_only"))
+    }
+
     pub(crate) fn finish(&mut self) -> Result<()> {
         if let Self::Execute(session, Some(recording)) = self {
             recording.frozen_assets = session.missing_frozen_assets.take();
@@ -186,6 +197,34 @@ impl Evaluation<'_> {
         }
         Ok(())
     }
+}
+
+fn verify_files(base: &Path, files: &Json) -> bool {
+    let Some(files) = files.as_object() else {
+        return false;
+    };
+    files.iter().all(|(name, expected)| {
+        let path = Path::new(name);
+        if !path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return false;
+        }
+        let Ok(file) = base.join(path).canonicalize() else {
+            return false;
+        };
+        file.starts_with(base)
+            && file.is_file()
+            && executable_digest(&file).is_ok_and(|hash| {
+                expected
+                    == &json!(
+                        hash.iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect::<String>()
+                    )
+            })
+    })
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -284,6 +323,7 @@ impl CellResult {
 }
 
 pub(crate) struct Session {
+    evidence: Vec<Json>,
     cwd: PathBuf,
     base: PathBuf,
     timeout: Duration,
@@ -430,6 +470,7 @@ impl Session {
             }
         }
         Ok(Self {
+            evidence: vec![],
             cwd,
             base,
             timeout,
@@ -530,11 +571,17 @@ impl Session {
             .as_ref()
             .map(|origin| location(input, origin))
             .unwrap_or_default();
-        self.run_cell(code, warnings, &loc)
+        self.run_cell(code, input, warnings, &loc)
             .map_err(|error| format!("{loc}{}: {error}", code.language).into())
     }
 
-    fn run_cell(&mut self, code: &Code, warnings: &mut Vec<String>, loc: &str) -> Result<String> {
+    fn run_cell(
+        &mut self,
+        code: &Code,
+        input: &Input,
+        warnings: &mut Vec<String>,
+        loc: &str,
+    ) -> Result<String> {
         let cmd = self
             .cmd
             .get(&code.language)
@@ -587,6 +634,56 @@ impl Session {
         let key_for =
             |program: &str| sha(format!("{interpreter}{paths}{salt}\0{program}").as_bytes());
         let key = key_for(&program);
+        let mapped = input.sha256.is_some();
+        let ordinal = self.evidence.len();
+        let policy = input
+            .freeze_policy
+            .as_ref()
+            .map(|value| &value["cells"][ordinal]);
+        if mapped {
+            let origin = code
+                .origin
+                .as_ref()
+                .ok_or("Missing executable block origin")?;
+            let source = &input.sources[origin.occurrence];
+            let path = source
+                .path
+                .strip_prefix(&input.asset_base)
+                .or_else(|_| source.path.strip_prefix(input.path.parent().unwrap()))?;
+            let identity = json!({
+                "block": ordinal, "path": path.to_str().ok_or("Invalid source path")?.replace('\\', "/"),
+                "occurrence": origin.occurrence, "line": origin.first_line,
+                "file_sha256": source.sha256, "source_sha256": sha(code.source.as_bytes()),
+            });
+            let fingerprint = json!({
+                "identity": identity, "cache_key": key, "program_sha256": sha(program.as_bytes()),
+                "chain_sha256": sha(&serde_json::to_vec(&chain)?), "interpreter":cmd,
+                "parameters_sha256": sha(&serde_json::to_vec(&input.metadata.get("execute"))?),
+                "input_sha256": input.sha256,
+            });
+            let mut cell = json!({"fingerprint":fingerprint,"status":"missing_result"});
+            if let Some(entry) = policy
+                && entry.get("source_only").is_some()
+            {
+                if entry["identity"] == identity
+                    && entry["source_only"]
+                        .as_str()
+                        .is_some_and(|reason| !reason.trim().is_empty())
+                {
+                    cell["status"] = json!("source_only");
+                    cell["reason"] = entry["source_only"].clone();
+                    self.evidence.push(cell);
+                    chain.push(code.source.clone());
+                    self.chain.insert(code.language.clone(), chain);
+                    return Ok(
+                        "<p class=\"source-only\">The edition omits this result by request.</p>"
+                            .into(),
+                    );
+                }
+                cell["status"] = json!("invalid_exception");
+            }
+            self.evidence.push(cell);
+        }
         let result = if self.mode == Execution::Frozen {
             let cached = self.cache.get(&key).or_else(|| {
                 // The Python footnote pass collapsed blank lines across the whole source,
@@ -614,7 +711,40 @@ impl Session {
                 self.chain.insert(code.language.clone(), chain);
                 return Ok(String::new());
             };
-            if cached.get("dependencies").is_some() {
+            let mut verified = false;
+            if mapped {
+                let cell = self.evidence.last_mut().unwrap();
+                cell["result_sha256"] = json!(sha(&serde_json::to_vec(cached)?));
+                if cell["status"] != "invalid_exception" {
+                    let status = if result.failed {
+                        "execution_failed"
+                    } else if result.stdout.trim().is_empty() {
+                        "empty_result"
+                    } else if let Some(entry) = policy {
+                        if entry["fingerprint"] != cell["fingerprint"]
+                            || entry["result_sha256"] != cell["result_sha256"]
+                            || !self.cache.contains_key(&key)
+                        {
+                            "fingerprint_mismatch"
+                        } else if !["inputs", "dependencies", "outputs"]
+                            .iter()
+                            .all(|field| verify_files(&self.base, &entry[*field]))
+                        {
+                            "unverified_dependencies"
+                        } else {
+                            for field in ["inputs", "dependencies", "outputs"] {
+                                cell[field] = entry[field].clone();
+                            }
+                            verified = true;
+                            "verified"
+                        }
+                    } else {
+                        "unverified_dependencies"
+                    };
+                    cell["status"] = json!(status);
+                }
+            }
+            if !verified && cached.get("dependencies").is_some() {
                 warnings.push(format!(
                     "{loc}{} block uses cached output with unverified external dependencies",
                     code.language
@@ -630,10 +760,19 @@ impl Session {
             }
             let result = subprocess(self, cmd, &program, driven)?;
             self.cache.insert(
-                key,
+                key.clone(),
                 json!({"stdout":result.stdout, "stderr":result.stderr, "failed":result.failed,
                 "dependencies": "unknown"}),
             );
+            if mapped {
+                let cell = self.evidence.last_mut().unwrap();
+                cell["result_sha256"] = json!(sha(&serde_json::to_vec(&self.cache[&key])?));
+                cell["status"] = json!(if result.failed {
+                    "execution_failed"
+                } else {
+                    "live"
+                });
+            }
             fs::create_dir_all(self.cache_path.parent().unwrap())?;
             atomic_bytes(&self.cache_path, &serde_json::to_vec(&self.cache)?)?;
             result

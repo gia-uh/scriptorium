@@ -77,16 +77,49 @@ impl Report {
                     });
             blocks.push(json!({"id":id, "generated":source.is_none(), "source":source}));
         }
+        let cells = &publication.freeze;
+        let count = publication.code.iter().filter(|code| code.run).count();
+        if count != cells.len()
+            || publication
+                .input
+                .freeze_policy
+                .as_ref()
+                .is_some_and(|policy| policy["cells"].as_array().map(Vec::len) != Some(count))
+        {
+            self.diagnostics.push(json!({"code":"freeze_count_mismatch","severity":"error","output":name,"message":"The executable blocks and freeze records differ."}));
+        }
+        for cell in cells {
+            let code = cell["status"].as_str().unwrap_or("unknown");
+            if code != "verified" {
+                let severity = if code == "source_only" {
+                    "info"
+                } else {
+                    "error"
+                };
+                self.diagnostics.push(json!({"code":code,"severity":severity,"output":name,"cell":cell["fingerprint"]["identity"],"message":format!("The execution record has status {code}.")}));
+            }
+        }
         for warning in &publication.warnings {
             self.diagnostic("warning", Some(name), warning);
         }
         self.outputs
-            .push(json!({"name":name, "format":format, "blocks":blocks}));
+            .push(json!({"name":name, "format":format, "blocks":blocks, "freeze":cells}));
         Ok(())
     }
 
     pub fn diagnostic(&mut self, severity: &str, name: Option<&str>, message: &str) {
-        let code = if message.contains("missing asset ") {
+        let cosmetic = severity == "warning"
+            && matches!(
+                message,
+                "Error while parsing declaration \"-webkit-print-color-adjust:exact;\": unknown property -webkit-print-color-adjust"
+                    | "Error while parsing declaration \"print-color-adjust:exact;\": unknown property print-color-adjust"
+                    | "Error while parsing declaration \"display:flow-root;\": Basic(UnexpectedToken)"
+                    | "Error while parsing declaration \"display:flow-root\": Basic(UnexpectedToken)"
+            );
+        let severity = if cosmetic { "info" } else { severity };
+        let code = if cosmetic {
+            "print_css_fallback"
+        } else if message.contains("missing asset ") {
             "missing_asset"
         } else if severity == "error" {
             "render_error"
@@ -98,7 +131,13 @@ impl Report {
     }
 
     pub fn write(self, path: &Path, success: bool) -> Result<()> {
-        let report = json!({"version":1,"success":success,"input_sha256":self.input,
+        let releasable = success
+            && !self.outputs.is_empty()
+            && self.diagnostics.iter().all(|d| {
+                d["severity"] == "info"
+                    && (d["code"] == "source_only" || d["code"] == "print_css_fallback")
+            });
+        let report = json!({"version":1,"success":success,"releasable":releasable,"input_sha256":self.input,
             "sources":self.sources,"outputs":self.outputs,"diagnostics":self.diagnostics});
         serde_json::to_writer_pretty(std::fs::File::create_new(path)?, &report)?;
         Ok(())
