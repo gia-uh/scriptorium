@@ -155,3 +155,25 @@ def test_manifest_provenance(tmp_path):
         assert verify("456").returncode != 0
         path.write_text('{"changed":true}')
         assert verify("123").returncode != 0
+
+
+def test_generated_blog_repeatability(tmp_path, monkeypatch):
+    import shutil
+
+    cli = Path(shutil.which("scriptorium"))
+    tool["fixtures"](tmp_path, manifest["seed"])
+    directory = tmp_path / "blog"
+    path = directory / "out.html"
+
+    def render(seed):
+        monkeypatch.setenv("PYTHONHASHSEED", seed)
+        monkeypatch.setenv("PYTHONHOME", str(tmp_path / "unrelated"))
+        path.unlink(missing_ok=True)
+        tool["render_generated"](cli, directory, "post.md", path).check_returncode()
+        return tool["measure"](path)
+
+    signature = render("1")
+    assert render("2") == signature
+    with (directory / "post.md").open("a") as source:
+        source.write("\nThe instrument detected a change.\n")
+    assert render("2") != signature

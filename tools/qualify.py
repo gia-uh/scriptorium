@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -208,6 +209,20 @@ def changed(report, output, binary):
         report["executed"].append(dict(id=name, command=command, status=result.returncode))
 
 
+def render_generated(cli, directory, source, path):
+    # Match the pinned compare_cli.replay environment, including CSS set order.
+    env = os.environ.copy()
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME", "GIT_DIR", "GIT_WORK_TREE"):
+        env.pop(name, None)
+    env.update(PATH=os.pathsep.join((str(cli.parent), os.defpath)),
+               PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
+               GIT_CEILING_DIRECTORIES=str(directory.parent))
+    args = [cli, "render", source, "--no-execute", "-o", path]
+    if path.suffix == ".html":
+        args.append("--html")
+    return subprocess.run(args, cwd=directory, env=env, capture_output=True, timeout=1800)
+
+
 def full(report, output, binary):
     from compare_cli import pdf_signature
 
@@ -241,11 +256,8 @@ def full(report, output, binary):
                 directory = output / case / side
                 shutil.copytree(output / "generated" / name, directory)
                 path = directory / f"out.{extension}"
-                args = [cli, "render", source, "--no-execute", "-o", path]
-                if extension == "html":
-                    args.append("--html")
                 started = time.monotonic()
-                result = subprocess.run(args, cwd=directory, capture_output=True, timeout=1800)
+                result = render_generated(cli, directory, source, path)
                 (directory / "render.log").write_bytes(result.stdout + result.stderr)
                 report["executed"].append(dict(id=case, side=side, status=result.returncode,
                                                seconds=time.monotonic() - started))

@@ -200,6 +200,9 @@ jobs:
             ${{ runner.temp }}/full/*.json
             ${{ runner.temp }}/full/*.log
             ${{ runner.temp }}/full/*/*/signature.json
+            ${{ runner.temp }}/full/*/*/render.log
+            ${{ runner.temp }}/full/*/*/out.html
+            ${{ runner.temp }}/full/*/*/out.pdf
             ${{ runner.temp }}/full/compat-*/*/*.json
       - name: Replay the pinned public examples with the archived CLI
         if: matrix.version == '24.04'
