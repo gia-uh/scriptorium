@@ -346,7 +346,15 @@ pub(super) fn handoff(image: &Path, dir: &Path, journal: &Journal, activate: boo
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::from(process))
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(
+            if cfg!(feature = "staging-update")
+                && std::env::var_os("SCRIPTORIUM_STAGING_PAUSE_FILE").is_some()
+            {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            },
+        )
         .spawn()
         .map_err(|error| format!("Cannot launch the verified Windows update helper: {error}"))?;
     let setup = (|| {

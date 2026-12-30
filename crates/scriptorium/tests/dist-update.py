@@ -761,7 +761,15 @@ def arrive(marker, child, seconds=45):
             stdout, stderr = child.communicate()
             raise AssertionError(f"Updater ended before crash checkpoint: {stdout} {stderr}")
         time.sleep(0.05)
-    raise AssertionError(f"Updater did not reach checkpoint {marker.name}")
+    detail = f"{marker.parent.name}/{marker.name}, initiating status {child.poll()}"
+    if child.returncode == 3:
+        try:
+            _, stderr = child.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            detail += ", helper output still open"
+        else:
+            detail += f", handoff diagnostics: {stderr}"
+    raise AssertionError(f"Updater did not reach checkpoint {detail}")
 
 
 def kill_at(binary, argv, cwd, env, checkpoint):

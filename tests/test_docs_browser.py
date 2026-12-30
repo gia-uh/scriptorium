@@ -5,6 +5,7 @@ Skipped when no Chromium is found: Playwright's own download, or a system one.
 """
 
 import pytest
+from PIL import Image
 from test_docs import build_docs
 from test_reader_browser import DESK, PHONE, browser  # noqa: F401 (a fixture)
 
@@ -16,7 +17,10 @@ PAGES = ["index.html", "sound.html", "what.html", "exercises.html", "strings.htm
 
 @pytest.fixture(scope="module")
 def url(tmp_path_factory, serve):
-    return serve(build_docs(tmp_path_factory.mktemp("docs")))
+    site = build_docs(tmp_path_factory.mktemp("docs"))
+    # Chromium requests the host icon even when the document has no icon link.
+    Image.new("RGB", (16, 16), "navy").save(site / "favicon.ico")
+    return serve(site)
 
 
 def _open(browser, url, device):
