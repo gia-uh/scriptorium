@@ -21,3 +21,17 @@ rules:
     require:
       in: .github/workflows/tests.yml
       as: mention
+  - name: T0 and T1 cover frozen release checks in the candidate selector
+    severity: error
+    extract:
+      paths: crates/scriptorium/tests/frozen-release.py
+    require:
+      in: tools/qualification.json
+      as: mention
+  - name: T1 and T3 preserve the release metadata generator
+    severity: error
+    extract:
+      paths: tools/native_release.py
+    require:
+      in: .github/workflows/native-distribution.yml
+      as: mention

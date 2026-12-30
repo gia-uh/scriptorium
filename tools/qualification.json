@@ -91,6 +91,7 @@
       "runs-on": "${{ matrix.runner }}",
       "matrix": {"include": [{"runner": "ubuntu-22.04", "architecture": "X64", "binary": "target/debug/scriptorium"}, {"runner": "macos-15", "architecture": "ARM64", "binary": "target/debug/scriptorium"}, {"runner": "windows-2022", "architecture": "X64", "binary": "target/debug/scriptorium.exe"}]},
       "commands": [
+        {"run": "python crates/scriptorium/tests/reader-position.py ${{ matrix.binary }}", "if": "runner.os == 'Linux' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
         {"run": "cargo build --locked -p scriptorium-cli"},
         {"run": "cargo test --locked -p scriptorium-cli"},
         {"run": "python crates/scriptorium/tests/native-dev.py ${{ matrix.binary }}"},
@@ -123,9 +124,13 @@
       "runs-on": "ubuntu-${{ matrix.version }}",
       "matrix": {"version": ["22.04", "24.04", "26.04"]},
       "commands": [
+        {"run": "uv run --locked python tools/qualify.py full --binary \"$CANDIDATE\" --output \"$RUNNER_TEMP/full\"", "if": "matrix.version == '24.04' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
+        {"run": "uv run --locked python tools/qualify.py changed --binary \"$binary\" --output \"$RUNNER_TEMP/qualification\"", "if": "matrix.version == '24.04'"},
         {"run": "bash crates/scriptorium/tests/dist-linux-offline.sh \"$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz\" \"${{ matrix.version }}\""},
         {"run": "bash crates/scriptorium/tests/dist-smoke.sh \"$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz\" --migrate \"$RUNNER_TEMP/native-public-smoke\"", "if": "matrix.version == '24.04'"}
       ]},
+    {"id": "source-map", "source": "crates/scriptorium/tests/source-map.py", "dimensions": ["origins", "diagnostics"]},
+    {"id": "frozen-release", "source": "crates/scriptorium/tests/frozen-release.py", "dimensions": ["cache", "dependencies", "failure", "source-only", "toc", "links", "export"]},
     {"id": "reader-position", "source": "crates/scriptorium/tests/reader-position.py", "dimensions": ["reader", "navigation"]},
     {"id": "original-matrix", "source": null, "dimensions": ["external", "full-matrix", "long-books"]}
   ]

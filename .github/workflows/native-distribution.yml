@@ -98,7 +98,7 @@ jobs:
             target/distrib/*-dist-manifest.revision
             target/distrib/*installer.*
             target/distrib/scriptorium.rb
-          retention-days: 7
+          retention-days: 90
 
       - name: Install the staged-test signature dependency
         id: staging-dependencies
@@ -174,6 +174,34 @@ jobs:
       - if: matrix.version == '24.04'
         uses: astral-sh/setup-uv@v5
         with: { python-version: "3.12" }
+      - name: Check frozen results and navigation on the exact Linux archive
+        if: matrix.version == '24.04'
+        run: |
+          set -euo pipefail
+          df -m .
+          free -m
+          mkdir "$RUNNER_TEMP/candidate"
+          tar -xzf "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/candidate"
+          binary=$(find "$RUNNER_TEMP/candidate" -type f -name scriptorium -print -quit)
+          test -x "$binary"
+          uv run --locked python tools/qualify.py changed --binary "$binary" --output "$RUNNER_TEMP/qualification"
+          echo "CANDIDATE=$binary" >> "$GITHUB_ENV"
+      - name: Compare all public examples and the generated book
+        if: matrix.version == '24.04' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        run: |
+          sudo apt-get update && sudo apt-get install -y poppler-utils libpango-1.0-0 libpangoft2-1.0-0
+          uv run --locked python tools/qualify.py full --binary "$CANDIDATE" --output "$RUNNER_TEMP/full"
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.version == '24.04'
+        with:
+          name: candidate-evidence
+          retention-days: 90
+          path: |
+            ${{ runner.temp }}/qualification/
+            ${{ runner.temp }}/full/*.json
+            ${{ runner.temp }}/full/*.log
+            ${{ runner.temp }}/full/*/*/signature.json
+            ${{ runner.temp }}/full/compat-*/*/*.json
       - name: Replay the pinned public examples with the archived CLI
         if: matrix.version == '24.04'
         run: |
@@ -226,11 +254,14 @@ jobs:
             test "${#expected}" = 64
             printf '%s  %s\n' "$expected" "$source/$archive" | sha256sum --strict -c -
             cp "$source/$target-dist-manifest.json" target/distrib/
-            cp "$source/$archive.sha256" target/distrib/
+            cp "$source/$archive.sha256" "$source/$archive" target/distrib/
           done
           "$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu/dist" build --artifacts global
           python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
           sh -n target/distrib/scriptorium-cli-installer.sh
+          if python -c 'import tomllib,sys; sys.exit("-" in tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])'; then
+            python tools/native_release.py prepare target/distrib --expires "$(date -u -d '+90 days' +%FT%TZ)"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: combined-installers
@@ -239,4 +270,5 @@ jobs:
             target/distrib/scriptorium-cli-installer.ps1
             target/distrib/scriptorium.rb
             target/distrib/sha256.sum
+            target/distrib/scriptorium-update-v1.json
           retention-days: 7
