@@ -117,6 +117,10 @@ def test_distribution_revision_and_platforms():
         assert checkout["with"]["persist-credentials"] == "false"
         assert any('test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"' in s.get("run", "")
                    for s in job["steps"])
+    offline = jobs["linux-offline"]["steps"]
+    runtime = next(i for i, step in enumerate(offline) if "dist-linux-offline.sh" in step.get("run", ""))
+    assert any(step.get("uses") == "actions/setup-python@v5" and "if" not in step
+               and step["with"]["python-version"] == "3.12" for step in offline[:runtime])
     assert jobs["linux-offline"]["strategy"]["matrix"]["version"] == ["22.04", "24.04", "26.04"]
     assert {row["target"] for row in jobs["archives"]["strategy"]["matrix"]["include"]} == {
         "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc",

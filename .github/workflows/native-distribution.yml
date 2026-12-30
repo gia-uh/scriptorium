@@ -159,6 +159,8 @@ jobs:
         with:
           name: dist-x86_64-unknown-linux-gnu
           path: ${{ runner.temp }}/dist-archive
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
       - name: Run the Jammy-built executable in a clean offline runtime
         run: |
           manifest="$RUNNER_TEMP/dist-archive/x86_64-unknown-linux-gnu-dist-manifest"
@@ -168,9 +170,6 @@ jobs:
             "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" \
             "${{ matrix.version }}"
 
-      - if: matrix.version == '24.04'
-        uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
       - if: matrix.version == '24.04'
         uses: astral-sh/setup-uv@v5
         with: { python-version: "3.12" }
@@ -259,7 +258,8 @@ jobs:
           "$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu/dist" build --artifacts global
           python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
           sh -n target/distrib/scriptorium-cli-installer.sh
-          if python -c 'import tomllib,sys; sys.exit("-" in tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])'; then
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          if [[ "$version" != *-* ]]; then
             python tools/native_release.py prepare target/distrib --expires "$(date -u -d '+90 days' +%FT%TZ)"
           fi
       - uses: actions/upload-artifact@v4
