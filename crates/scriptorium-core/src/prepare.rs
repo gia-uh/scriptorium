@@ -92,6 +92,19 @@ impl Prepared {
         self.offsets = offsets;
     }
 
+    pub fn raw_range(&self, input: &Input, span: Range<usize>) -> Option<Range<usize>> {
+        input.sha256.as_ref()?;
+        let end = span.start + self.text[span.clone()].trim_end_matches('\n').len();
+        // Inserted sections have no width in the assembled source. Using the
+        // exclusive boundary also includes the entire final citation marker.
+        let start = self.offsets[span.start];
+        let stop = self.offsets[end];
+        if start >= stop {
+            return None;
+        }
+        input.raw_range(start..stop)
+    }
+
     pub fn origin(&self, input: &Input, span: Range<usize>) -> Option<Origin> {
         let start = self.offsets[span.start];
         let last = self.offsets[span.end.saturating_sub(1)];

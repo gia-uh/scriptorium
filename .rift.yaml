@@ -14,3 +14,10 @@ rules:
     require:
       in: tools/qualification.json
       as: mention
+  - name: T0 and T1 exercise the native source map through the CLI
+    severity: error
+    extract:
+      paths: crates/scriptorium/tests/source-map.py
+    require:
+      in: .github/workflows/tests.yml
+      as: mention

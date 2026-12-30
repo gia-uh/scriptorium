@@ -398,7 +398,10 @@ fn body(
         } else {
             "unit"
         };
-        body.push_str(&format!("<div class=\"{class}\">{fragment}</div>"));
+        body.push_str(&format!(
+            "<div class=\"{class}\"{}>{fragment}</div>",
+            block.source_attribute()
+        ));
     }
     Ok(body)
 }
@@ -694,7 +697,7 @@ struct Page {
     source: Option<usize>,
     part: bool,
     route: bool,
-    heading_id: Option<String>,
+    heading_anchor: Option<(String, String)>,
 }
 
 fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Option<String>> {
@@ -722,10 +725,13 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Op
     let index_source = index_source.map(|source| source.occurrence);
     let groups = chunks(&publication.blocks, 1);
     for (index, group) in groups.iter().enumerate() {
-        let heading = group
-            .iter()
-            .filter_map(|block| block.heading.as_ref())
-            .find(|heading| heading.level == 1);
+        let heading_block = group.iter().find(|block| {
+            block
+                .heading
+                .as_ref()
+                .is_some_and(|heading| heading.level == 1)
+        });
+        let heading = heading_block.and_then(|block| block.heading.as_ref());
         if index == 0 && heading.is_some() {
             pages.push(Page {
                 slug: "index".into(),
@@ -736,7 +742,7 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Op
                 source: index_source,
                 part: false,
                 route: true,
-                heading_id: None,
+                heading_anchor: None,
             });
         }
         let mut slug = "index".to_owned();
@@ -828,7 +834,9 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Op
             outline,
             part,
             route,
-            heading_id: heading.map(|heading| heading.id.clone()),
+            heading_anchor: heading
+                .zip(heading_block)
+                .map(|(heading, block)| (heading.id.clone(), block.source_attribute())),
             listed: !heading
                 .is_some_and(|heading| heading.classes.iter().any(|class| class == "unlisted")),
         });
@@ -867,8 +875,7 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Op
         if pages[index].route {
             continue;
         }
-        let id = pages[index].heading_id.clone();
-        if let Some(id) = id {
+        if let Some((id, marker)) = pages[index].heading_anchor.take() {
             let neighbor = pages[index + 1..]
                 .iter()
                 .position(|page| page.route)
@@ -880,7 +887,7 @@ fn docs(publication: &Publication, spec: &Value, files: &mut Files) -> Result<Op
                 let page = &mut pages[neighbor];
                 owners.insert(id.clone(), page.slug.clone());
                 page.body
-                    .insert_str(0, &format!("<span id=\"{}\"></span>", escape(&id)));
+                    .insert_str(0, &format!("<span id=\"{}\"{marker}></span>", escape(&id)));
             }
         }
     }

@@ -1,6 +1,7 @@
 use crate::{Result, scalar};
 use regex::Regex;
 use serde_yaml::{Mapping, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     ops::Range,
@@ -17,6 +18,8 @@ pub struct Source {
     pub assembled: Range<usize>,
     /// Original source line corresponding to each assembled line.
     pub lines: Vec<usize>,
+    pub sha256: Option<String>,
+    offsets: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,7 @@ pub struct Origin {
 #[derive(Debug, Clone)]
 pub struct Input {
     pub path: PathBuf,
+    pub sha256: Option<String>,
     pub asset_base: PathBuf,
     pub sources: Vec<Source>,
     pub markdown: String,
@@ -65,11 +69,16 @@ fn source_error(path: &Path, error: std::io::Error) -> SourceIoError {
     }
 }
 
+fn raw(path: &Path) -> Result<String> {
+    Ok(fs::read_to_string(path).map_err(|e| source_error(path, e))?)
+}
+
 pub(crate) fn read(path: &Path) -> Result<String> {
-    Ok(fs::read_to_string(path)
-        .map_err(|e| source_error(path, e))?
-        .replace("\r\n", "\n")
-        .replace('\r', "\n"))
+    Ok(normalize(&raw(path)?))
+}
+
+fn normalize(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 fn resolve(path: &Path) -> Result<PathBuf> {
@@ -108,6 +117,51 @@ pub(crate) fn frontmatter(text: &str) -> (&str, &str, usize) {
 pub(crate) static HOLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{\s*([\w.-]+)\s*\}\}").unwrap());
 
+// Each assembled byte boundary points into the original, unnormalized file.
+// A boundary inside an expanded variable cannot anchor a selection.
+fn boundaries(raw: &str, body_start: usize, body: &str, vars: &Mapping) -> Vec<usize> {
+    let raw_offsets = raw
+        .as_bytes()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            (!(*b == b'\n' && i > 0 && raw.as_bytes()[i - 1] == b'\r')).then_some(i)
+        })
+        .chain([raw.len()])
+        .skip(body_start)
+        .take(body.len() + 1)
+        .collect::<Vec<_>>();
+    let mut replacements = Vec::new();
+    let mut start = 0;
+    for line in body.split_inclusive('\n') {
+        for captures in HOLE.captures_iter(line) {
+            if let Some(value) = vars.get(&captures[1]) {
+                let span = captures.get(0).unwrap();
+                replacements.push((
+                    start + span.start()..start + span.end(),
+                    scalar(value).len(),
+                ));
+            }
+        }
+        start += line.len();
+    }
+    if replacements.is_empty() {
+        return raw_offsets;
+    }
+    let mut result = Vec::new();
+    let mut cursor = 0;
+    for (span, size) in replacements {
+        result.extend_from_slice(&raw_offsets[cursor..span.start]);
+        if size > 0 {
+            result.push(raw_offsets[span.start]);
+            result.extend(std::iter::repeat_n(usize::MAX, size - 1));
+        }
+        cursor = span.end;
+    }
+    result.extend_from_slice(&raw_offsets[cursor..]);
+    result
+}
+
 fn append(markdown: &mut String, text: &str, first_line: usize, vars: &Mapping) -> Vec<usize> {
     let mut lines = vec![first_line];
     for (i, line) in text.split_inclusive('\n').enumerate() {
@@ -132,12 +186,23 @@ fn append(markdown: &mut String, text: &str, first_line: usize, vars: &Mapping) 
 
 impl Input {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let declared = std::path::absolute(path.as_ref())?;
+        Self::load_inner(path.as_ref(), false)
+    }
+
+    /// Retain the identity and original UTF-8 byte boundaries of each input.
+    pub fn load_mapped(path: impl AsRef<Path>) -> Result<Self> {
+        Self::load_inner(path.as_ref(), true)
+    }
+
+    fn load_inner(path: &Path, mapped: bool) -> Result<Self> {
+        let declared = std::path::absolute(path)?;
         let path = resolve(&declared)?;
         let asset_base = path.parent().ok_or("input has no parent")?.to_owned();
-        let text = read(&path)?;
+        let original = raw(&path)?;
+        let text = normalize(&original);
         let mut input = Self {
             path: declared.clone(),
+            sha256: mapped.then(|| format!("{:x}", Sha256::digest(original.as_bytes()))),
             asset_base,
             sources: Vec::new(),
             markdown: String::new(),
@@ -194,14 +259,22 @@ impl Input {
                         .asset_base
                         .join(file.as_str().ok_or("file must be a path")?);
                     let source = resolve(&declared)?;
-                    let content = read(&source)?;
+                    let bytes = raw(&source)?;
+                    let content = normalize(&bytes);
                     let (_, body, first) = frontmatter(&content);
                     let leading = body.len() - body.trim_start().len();
                     let line = first + body[..leading].bytes().filter(|&b| b == b'\n').count();
                     if !input.sources.is_empty() {
                         input.markdown.push_str("\n\n\\newpage\n\n");
                     }
-                    input.push(declared, source, body.trim(), line);
+                    input.push(
+                        declared,
+                        source,
+                        body.trim(),
+                        line,
+                        &bytes,
+                        content.len() - body.len() + leading,
+                    );
                 }
             }
         } else {
@@ -210,12 +283,27 @@ impl Input {
             if let Some(theme) = input.metadata.get("theme") {
                 input.theme = scalar(theme);
             }
-            input.push(declared, path, body, line);
+            input.push(
+                declared,
+                path,
+                body,
+                line,
+                &original,
+                text.len() - body.len(),
+            );
         }
         Ok(input)
     }
 
-    fn push(&mut self, path: PathBuf, resolved: PathBuf, body: &str, line: usize) {
+    fn push(
+        &mut self,
+        path: PathBuf,
+        resolved: PathBuf,
+        body: &str,
+        line: usize,
+        raw: &str,
+        body_start: usize,
+    ) {
         let start = self.markdown.len();
         let lines = append(&mut self.markdown, body, line, &self.variables);
         self.sources.push(Source {
@@ -224,7 +312,28 @@ impl Input {
             occurrence: self.sources.len(),
             assembled: start..self.markdown.len(),
             lines,
+            sha256: self
+                .sha256
+                .as_ref()
+                .map(|_| format!("{:x}", Sha256::digest(raw.as_bytes()))),
+            offsets: if self.sha256.is_some() {
+                boundaries(raw, body_start, body, &self.variables)
+            } else {
+                Vec::new()
+            },
         });
+    }
+
+    pub(crate) fn raw_range(&self, range: Range<usize>) -> Option<Range<usize>> {
+        self.sha256.as_ref()?;
+        let source = self
+            .sources
+            .iter()
+            .find(|s| s.assembled.contains(&range.start))?;
+        let at = |i| source.offsets.get(i - source.assembled.start).copied();
+        let start = at(range.start)?;
+        let end = at(range.end)?;
+        (start < end && end != usize::MAX).then_some(start..end)
     }
 
     pub(crate) fn origin(&self, range: Range<usize>) -> Option<Origin> {

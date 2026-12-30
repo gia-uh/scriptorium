@@ -2,6 +2,7 @@ mod checkpoint;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod dev;
 mod edition;
+mod source_map;
 mod update;
 
 use scriptorium_core::{
@@ -28,7 +29,7 @@ fn run() -> Result<u8> {
                 && let Some((option, value)) = arg.split_once('=')
                 && matches!(
                     option,
-                    "--format" | "--theme" | "--only" | "--output" | "--dir"
+                    "--format" | "--theme" | "--only" | "--output" | "--dir" | "--source-map"
                 )
             {
                 return [Some(option.to_owned()), Some(value.to_owned())];
@@ -67,6 +68,7 @@ fn run() -> Result<u8> {
     let mut frozen = false;
     let mut html = false;
     let mut output = None;
+    let mut map_path = None;
     let mut theme = None;
     let mut only = Vec::new();
     let mut format = None;
@@ -79,7 +81,7 @@ fn run() -> Result<u8> {
                     );
                 } else {
                     println!(
-                        "usage: scriptorium {verb} [-h] [-o PATH] [--no-execute | --frozen] [--theme THEME] [--html] [--only NAME] [--format {{pdf,html,docs}}] INPUT\n\n  -h, --help\n  -o PATH, --output PATH\n  --no-execute  do not run code blocks\n  --frozen      use recorded execution results\n  --theme THEME\n  --html        write a single HTML document\n  --only NAME   build only this project output (repeatable)\n  --format {{pdf,html,docs}}  select a standalone edition (default: pdf)"
+                        "usage: scriptorium {verb} [-h] [-o PATH] [--no-execute | --frozen] [--theme THEME] [--html] [--source-map PATH] [--only NAME] [--format {{pdf,html,docs}}] INPUT\n\n  -h, --help\n  -o PATH, --output PATH\n  --no-execute  do not run code blocks\n  --frozen      use recorded execution results\n  --theme THEME\n  --html        write a single HTML document\n  --source-map PATH  The CLI writes block origins and diagnostics to a new JSON file.\n  --only NAME   build only this project output (repeatable)\n  --format {{pdf,html,docs}}  select a standalone edition (default: pdf)"
                     );
                 }
                 return Ok(0);
@@ -106,6 +108,9 @@ fn run() -> Result<u8> {
             "--no-execute" if !tangle => no_execute = true,
             "--frozen" if !tangle => frozen = true,
             "--only" if !tangle => only.push(argument(&mut args, &arg)?),
+            "--source-map" if !tangle && map_path.is_none() => {
+                map_path = Some(PathBuf::from(argument(&mut args, &arg)?))
+            }
             "--html" if !tangle && !html => html = true,
             "-o" | "--output" if !tangle && output.is_none() => {
                 output = Some(PathBuf::from(argument(&mut args, &arg)?))
@@ -128,13 +133,30 @@ fn run() -> Result<u8> {
         return Err("--list-checkpoints accepts neither --test nor -d".into());
     }
     let source = source.ok_or("missing input")?;
-    let input = match Input::load(&source) {
+    let mut report = map_path.as_ref().map(|_| source_map::Report::new());
+    if let Some(path) = &map_path {
+        if path.try_exists()? {
+            return Err("source map path already exists".into());
+        }
+    }
+    let loaded = if report.is_some() {
+        Input::load_mapped(&source)
+    } else {
+        Input::load(&source)
+    };
+    let input = match loaded {
         Ok(input) => input,
-        Err(error) if error.is::<SourceIoError>() => {
+        Err(error) => {
+            if let (Some(mut report), Some(path)) = (report, map_path) {
+                report.diagnostic("error", None, &error.to_string());
+                report.write(&path, false)?;
+            }
+            if !error.is::<SourceIoError>() {
+                return Err(error);
+            }
             eprintln!("{error}");
             return Ok(1);
         }
-        Err(error) => return Err(error),
     };
     let project = matches!(
         source.extension().and_then(|ext| ext.to_str()),
@@ -150,7 +172,7 @@ fn run() -> Result<u8> {
             (false, true) => Some(scriptorium_core::Execution::Frozen),
             _ => Some(scriptorium_core::Execution::Run),
         };
-        edition::render(
+        let result = edition::render(
             input,
             edition::Request {
                 source,
@@ -161,8 +183,16 @@ fn run() -> Result<u8> {
                 html,
                 format,
                 execution,
+                report: report.as_mut(),
             },
-        )?;
+        );
+        if let (Some(mut report), Some(path)) = (report, map_path) {
+            if let Err(error) = &result {
+                report.diagnostic("error", None, &error.to_string());
+            }
+            report.write(&path, result.is_ok())?;
+        }
+        result?;
         return Ok(0);
     }
     let selection = match (list, all, label.as_deref()) {
