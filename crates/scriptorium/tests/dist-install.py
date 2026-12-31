@@ -30,7 +30,9 @@ def brew_install(directory, archive, root, expected):
     source = subprocess.check_output(["brew", "--repository"], text=True).strip()
     prefix = root / "isolated-homebrew"
     subprocess.run(["git", "clone", "--local", "--no-hardlinks", source, prefix], check=True)
-    env = dict(os.environ, HOME=str(root), HOMEBREW_CACHE=str(root / "cache"),
+    home = root / "home"
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home), HOMEBREW_CACHE=str(root / "cache"),
                HOMEBREW_LOGS=str(root / "logs"), HOMEBREW_TEMP=str(root / "tmp"),
                HOMEBREW_NO_ANALYTICS="1", HOMEBREW_NO_AUTO_UPDATE="1",
                HOMEBREW_NO_INSTALL_FROM_API="1", HOMEBREW_NO_INSTALL_CLEANUP="1",
@@ -94,7 +96,10 @@ def exercise(directory, target, root):
         check(binary, row["executable_sha256"], env)
         server.shutdown()
     if sys.platform == "darwin":
-        brew_install(directory, archive, root, row["executable_sha256"])
+        # Homebrew rejects its executable in the sandbox-writable Darwin TMPDIR.
+        parent = os.environ.get("RUNNER_TEMP", Path.home())
+        with tempfile.TemporaryDirectory(prefix="scriptorium-brew-", dir=parent) as scratch:
+            brew_install(directory, archive, Path(scratch).resolve(), row["executable_sha256"])
     print(report["revision"], target, report["version"], row, "manual install and reinstall passed")
 
 
