@@ -144,7 +144,7 @@ def main(evidence):
         binary = install_root / "bin" / ("scriptorium.exe" if os.name == "nt" else "scriptorium")
         import dist_profile
         dist_profile.check(lambda *args: subprocess.run([binary, *args], cwd=root, env=env,
-                           capture_output=True, text=True, timeout=30), "x86_64-unknown-linux-gnu")
+                           capture_output=True, text=True, timeout=30), binary)
         assert f"scriptorium {dist_profile.VERSION}" in command(
             [binary, "--version"], cwd=root, env=env, log=evidence / "version.log",
         )
@@ -153,9 +153,8 @@ def main(evidence):
             [binary, "self", "update"], cwd=root, env=test_env,
             log=evidence / "ownership.log", expected=2,
         )
-        assert ("Cargo owns this executable. Run cargo install --locked "
-                "--path crates/scriptorium from the repository root "
-                "(use the same root if customized).") in ownership_output
+        assert "manual upgrade" in ownership_output
+        assert "cargo install --locked --path crates/scriptorium" in ownership_output
         assert "cargo install --locked scriptorium-cli" not in ownership_output
         assert not (binary.parent / "scriptorium.install.json").exists()
         (evidence / "installed.sha256").write_text(sha(binary) + "\n", encoding="utf-8")

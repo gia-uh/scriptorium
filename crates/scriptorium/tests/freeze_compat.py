@@ -1,4 +1,4 @@
-"""Compare native freeze keys and cache-only rendering with the pinned CLI."""
+"""Exercise native freeze keys and cache-only rendering."""
 
 import json
 from pathlib import Path
@@ -35,40 +35,34 @@ def render(cli, root, output, *options):
     return (root / output).read_text(encoding="utf-8")
 
 
-def compare(native, oracle, base):
+def compare(native, base):
     failures = []
     native_keys = {}
     for case, scope, body in CASES:
         source = f"---\nexecute: {{freeze: {scope}}}\n---\n{body}{CELL}"
-        keys = {}
-        for side, cli in (("oracle", oracle), ("native", native)):
-            root = base / case / side
-            root.mkdir(parents=True)
-            (root / "article.md").write_text(source, encoding="utf-8")
-            live = render(cli, root, "live.html")
-            assert "LIVE_CACHE_OUTPUT" in live
-            (root / "executed").unlink()
-            cache = root / ".scriptorium/freeze.json"
-            records = json.loads(cache.read_bytes())
-            assert len(records) == 1
-            key, record = next(iter(records.items()))
-            assert record["stdout"] == "LIVE_CACHE_OUTPUT\n"
-            keys[side] = key
-            if side == "oracle":
-                legacy = records
-
-        native_keys[case] = keys["native"]
-        legacy[keys["oracle"]]["stdout"] = SENTINEL + "\n"
+        root = base / case
+        root.mkdir()
+        (root / "article.md").write_text(source, encoding="utf-8")
+        live = render(native, root, "live.html")
+        assert "LIVE_CACHE_OUTPUT" in live
+        (root / "executed").unlink()
+        cache = root / ".scriptorium/freeze.json"
+        records = json.loads(cache.read_bytes())
+        assert len(records) == 1
+        key, record = next(iter(records.items()))
+        assert record["stdout"] == "LIVE_CACHE_OUTPUT\n"
+        native_keys[case] = key
+        record["stdout"] = SENTINEL + "\n"
         assert SENTINEL not in source
-        cache.write_text(json.dumps(legacy), encoding="utf-8")
+        cache.write_text(json.dumps(records), encoding="utf-8")
         before = cache.read_bytes()
         mtime = cache.stat().st_mtime_ns
         frozen = render(native, root, "frozen.html", "--frozen")
         assert not (root / "executed").exists()
         assert cache.read_bytes() == before and cache.stat().st_mtime_ns == mtime
         restored = SENTINEL in frozen
-        print(f"{case}: {keys}, replay={restored}", flush=True)
-        if keys["oracle"] != keys["native"] or not restored:
+        print(f"{case}: {key}, replay={restored}", flush=True)
+        if not restored:
             failures.append(case)
 
     if native_keys["loose"] == native_keys["tight"]:
@@ -78,9 +72,5 @@ def compare(native, oracle, base):
 
 
 if __name__ == "__main__":
-    native_cli, oracle_cli = (Path(arg).absolute() for arg in sys.argv[1:3])
-    if len(sys.argv) == 4:
-        compare(native_cli, oracle_cli, Path(sys.argv[3]).absolute())
-    else:
-        with tempfile.TemporaryDirectory() as scratch:
-            compare(native_cli, oracle_cli, Path(scratch))
+    with tempfile.TemporaryDirectory() as scratch:
+        compare(Path(sys.argv[1]).absolute(), Path(scratch))

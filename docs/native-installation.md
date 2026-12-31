@@ -5,10 +5,10 @@ resources travel with it. You only need Python or another interpreter when your
 document asks to execute a block that uses it. You can render with
 `--no-execute` or read recorded results with `--frozen`.
 
-The current candidate is version 1.0.0-rc.1. It is a release candidate under
-qualification: no 1.0 release, published binary archive, installer release or
-crates.io package is available yet. Distribution workflows build private
-staged artifacts for testing.
+The team is preparing 1.0.0 for manual installation. This version has no
+automatic updates, signature service or update feed. The Rust executable
+is the only supported engine. The [v0.14.0 tag](https://github.com/gia-uh/scriptorium/tree/v0.14.0)
+preserves the retired Python implementation.
 
 | Target | Minimum runtime |
 | --- | --- |
@@ -37,9 +37,10 @@ sudo apt-get install pkg-config libfontconfig1-dev build-essential
 macOS builds use the Xcode command-line tools; Windows builds use the MSVC build
 tools and Windows SDK that the Rust toolchain requires.
 
-The repository vendors its renderer under `vendor/umbruch`. It keeps three
+The repository vendors its renderer under `vendor/umbruch`. It keeps four
 documented patches in `vendor/umbruch/PATCH.md`: per-grapheme font fallback,
-sizing on page-width changes, and justification with non-wrapping whitespace.
+sizing on page-width changes, justification with non-wrapping whitespace
+and Unicode PDF destination names.
 The lockfile resolves those local packages, so a repository build includes the
 patched renderer rather than a stock registry copy. crates.io publication and
 independent registry installation are deferred; do not use
@@ -47,11 +48,25 @@ independent registry installation are deferred; do not use
 
 ## Release archives and installers
 
-When a 1.0 release is published, verify its published checksums with your usual
-release authentication procedure. Unpack a verified archive to use the executable
-directly, or run the matching Shell or PowerShell installer to install into
-`~/.scriptorium/bin`. An installer protects existing files in that destination.
-Check which executable your shell resolves after installation.
+The release inventory `scriptorium-archives.json` records the tested Git
+revision, version, byte counts and SHA-256 digests. Users check the inventory
+digest against a trusted release record before relying on its contents.
+The following commands calculate the archive digest on each platform.
+
+```bash
+sha256sum scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz
+shasum -a 256 scriptorium-cli-aarch64-apple-darwin.tar.gz
+```
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\scriptorium-cli-x86_64-pc-windows-msvc.zip
+```
+
+A matching archive can be unpacked in a new directory. Its executable must
+match the inventory's `executable_sha256`. The Shell and PowerShell installers
+also embed the expected archive digests. Users verify the installer checksum
+before running it. The environment variable `SCRIPTORIUM_CLI_INSTALL_DIR`
+selects a fresh destination. The installers refuse an existing binary.
 
 ## Moving from the Python CLI
 
@@ -62,29 +77,15 @@ virtual environment used by your existing build. Existing `render` and
 `tangle` calls and document inputs still apply. To roll back the migration, put
 the old environment first on PATH again.
 
-## Updates and removal
+## Manual upgrades and recovery
 
-An installer-managed installation can run `scriptorium self update` only when
-the binary contains a release verification key and a stable release is
-published. The 1.0.0-rc.1 test builds do not contain a release key, so
-`scriptorium self update` exits with status 2 without changing any files. The
-command checks only the latest stable release. A Windows result of 3 means the
-helper is waiting for the invoking process to exit. Repeat the command when the
-helper finishes to receive the outcome. Reinstall an independently verified
-earlier archive to roll back deliberately.
-
-A Cargo-owned installation also refuses `scriptorium self update` with status 2
-and reports that Cargo owns the executable. Upgrade it by rerunning
-`cargo install --locked --path crates/scriptorium` from the repository root,
-using the same root (`--root`) if you customized it. Upgrade a Homebrew
-installation with `brew upgrade scriptorium`. Replace manually unpacked
-archives with a separately verified archive.
-
-To remove an installer-managed installation, wait for any pending update to
-finish, remove the Scriptorium installation directory and remove additions
-to PATH made by the installer. To remove an unpacked installation, remove
-its extracted files and any PATH entry you added. Use the owning package
-manager to remove a managed binary.
+Every `scriptorium self update` invocation exits with status 2 before network
+access or installation changes. A manual upgrade or reinstall uses a fresh
+directory and the same verification steps. Users check the new executable
+with `scriptorium --version` and render a sample before switching PATH.
+The previous directory remains available for rollback. Cargo users can
+install from a verified checkout with a separate `--root`. Homebrew users
+manage the verified formula through Homebrew.
 
 ## Frozen release evidence
 
@@ -130,80 +131,3 @@ messages. The caller rejects every other code, including unknown codes.
 A successful preview can report `missing_result`, `empty_result`,
 `execution_failed`, `invalid_exception`, `fingerprint_mismatch`,
 `freeze_count_mismatch`, `live` or `unverified_dependencies`. Each blocks release.
-
-## Candidate and release checks
-
-The Linux archive job records the head revision, binary SHA-256, elapsed time,
-free disk, command output and outstanding cases in the candidate-evidence
-artifact. The following commands run from a full checkout with a locked Python
-environment and a freshly extracted candidate.
-
-```bash
-uv run --locked python tools/qualify.py changed --binary /path/to/scriptorium --output evidence
-uv run --locked python tools/qualify.py full --binary /path/to/scriptorium --output release-evidence
-```
-
-The release push runs the second command alongside the compiler, freeze,
-browser, installer and platform jobs. The selector preserves raw differences
-against the pinned oracle. External cases remain pending until independently
-verified. The public jobs alone cannot certify complete coverage.
-
-The workspace version selects a keyless candidate or stable production
-profile. Stable checks require the approved 32-byte public key as hexadecimal
-in `tools/release-public.hex` and the same key embedded in the transport.
-The staging suite uses separate ephemeral keys and loopback origins. Each
-distribution archive has a matching .sha256 file. The combined job prepares
-unsigned metadata from all three final archives. An authorized external signer
-signs the exact bytes and returns a raw 64-byte signature beside the manifest
-as `scriptorium-update-v1.json.sig`. The operator verifies the final directory
-before publication. Each clean target repeats the published check after the
-approved release. The published upgrade and interruption drills additionally
-require a separately prepared earlier installation with the same trust root.
-
-```bash
-uv run --with cryptography==46.0.5 python tools/native_release.py verify target/distrib
-uv run --with cryptography==46.0.5 python tools/qualify.py published --tag v1.0.0 --drills evidence --output fetched
-```
-
-### Production drill evidence
-
-The published selector runs from the tagged checkout on each clean target.
-It verifies the downloaded files and runs the local archive checks. It also
-requires signed observations from separate production drills on all three
-targets. The release coordinator pins the independent witness's 32-byte
-Ed25519 public key as hex in `tools/drill-public.hex` before tagging. The
-witness reviews the actual commands and results on the disposable hosts,
-removes private data and signs the exact UTF-8 bytes of `evidence/drills.json`.
-The raw signature goes in `evidence/drills.json.sig`. Staging runs and PR
-archives cannot substitute for these observations.
-
-The JSON object has schema `scriptorium-drills-v1`, the full commit SHA in
-`revision`, the release `tag`, and lowercase SHA-256 fields `public_sha256`,
-`manifest_sha256` and `signature_sha256` for the raw production public key,
-published manifest and detached signature. Its `hosts` object maps each
-manifest target triple to the following fields.
-
-* `system` records the OS and version. `installer_sha256` identifies the
-  downloaded shell or PowerShell installer.
-* `previous` records `version`, `exe_sha256` and `receipt_sha256` for an
-  earlier stable build prepared with the production key and installer receipt.
-* `cases` maps each name below to its sanitized `command`, observed `output`,
-  integer `status` and `sha256`. Each digest identifies the resulting
-  executable unless the table specifies a different object.
-
-| Case | Status | Observation |
-| --- | --- | --- |
-| `clean_install` | 0 | The published installer puts the signed image in a clean prefix. |
-| `output_replay` | 0 | The installed CLI passes the changed selector and output checks. |
-| `previous_production` | 0 | The previous image's internal update probe reports production origins and the same `public_sha256`. |
-| `native_fetch` | 0 | The observer verifies the native client's downloaded archive digest and records the fetched `manifest_sha256` and `signature_sha256` during the upgrade. |
-| `upgrade` | 0 or 3 | The older client's self update installs the signed image. Windows reports 3 and the witness records the starting image digest at handoff. |
-| `pending_completion` | 0 | The Windows client consumes the helper result and reports the new image. |
-| `interrupted_recovery` | 0 | The witness interrupts a separate update after journal creation and verifies that restart completes installation. |
-| `verified_reinstall` | 0 | The operator reinstalls from the verified published archive and checks the resulting image. |
-| `invalid_signature` | 1 | An isolated invalid signature leaves the previous image and its `receipt_sha256` unchanged. |
-
-The witness includes the interruption and recovery transcript in one output.
-The selector retains the signed report beside the downloaded archives.
-The synthetic test in `tests/test_native_release.py` constructs a complete
-example and checks that every missing case stops verification.

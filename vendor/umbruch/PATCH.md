@@ -9,8 +9,9 @@ for one unsupported cluster could therefore replace surrounding prose that the
 author's selected `font-family` face already covered. `cluster_fonts` now
 keeps each grapheme cluster in the first font that covers it: the selected
 face for supported clusters and the fallback only for unsupported clusters.
-The rest of the crate is the upstream source except for the layout fixes
-recorded below and the fallback fix above.
+The PDF writer in `src/pdf.rs` encodes non-ASCII destination names as
+UTF-16BE with a byte order mark. Poppler and pypdf misread the previous
+raw UTF-8 bytes in accented chapter IDs. ASCII names retain their bytes.
 
 Two layout defects found through the book theme's named pages and justified text
 are also fixed here:

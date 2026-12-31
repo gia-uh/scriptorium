@@ -110,6 +110,13 @@ def navigation(run, root):
     for page, marker in zip(pages, ("First.", "Second.")):
         check(marker in pdf.pages[page].extract_text(), marker)
     print("PASS repeated TOC destinations", pages)
+    (root / "unicode.md").write_text("# Capítulo de la tormenta\n\nStorm.\n", encoding="utf-8")
+    run("render", "unicode.md", "--frozen")
+    pdf = PdfReader(root / "unicode.pdf")
+    target = pdf.named_destinations.get("capítulo-de-la-tormenta")
+    check(target is not None and pdf.get_destination_page_number(target) == 0,
+          list(pdf.named_destinations))
+    print("PASS Unicode PDF destination")
     source = root / "cell.md"
     source.write_text("```python {export=hello.py}\nprint(42)\n```\n")
     run("tangle", "cell.md")

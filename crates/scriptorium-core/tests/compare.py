@@ -1,8 +1,8 @@
-"""Compare the native compiler and the pinned Python source oracle."""
+"""Check the native compiler against pinned DOM and SVG observations."""
 import argparse
-from itertools import zip_longest
+import hashlib
+import json
 from html.parser import HTMLParser
-import os
 from pathlib import Path
 import re
 import shutil
@@ -85,88 +85,25 @@ class Inventory(HTMLParser):
             self.items.append(("comment", data))
 
 
-ESCAPED_REFERENCE = (
-    '&lt;a class=&quot;ref-fig&quot; href=&quot;#fig-literal&quot;&gt;</a>'
-)
 LITERAL_TEXT = "A @fig-literal and a [~literal]. A code span with "
 LITERAL_LINK = '<a class="ref-fig" href="#fig-literal"></a>'
 LITERAL_CODE = '<code>@fig-literal</code>'
 LITERAL_PARAGRAPH = f"<p>{LITERAL_TEXT}{LITERAL_LINK}: {LITERAL_CODE}.</p>"
-HEADING = '<h1 id="methods">Methods</h1>'
-TOC_ENTRY = (
-    '<a class="toc-entry toc-l1" href="#methods">'
-    '<span class="toc-txt">Methods</span><span class="toc-lead"></span>'
-    '<span class="toc-pg" data-ref="#methods"></span></a>'
-)
-
-
-def expected_html(html, base):
-    source = (base / "chapters/example.md").read_text(encoding="utf-8")
-    assert re.search(r"^# Methods$", source, re.M)
-    assert r"A \@fig-literal and a \[~literal]. A code span with @fig-literal: `@fig-literal`." in source
-    # The pinned preprocessor rewrites the escaped marker before Markdown.
-    # Repair exactly the malformed marker at its two authored positions.
-    prefix = f"<p>A {ESCAPED_REFERENCE} and a [~literal]. A code span with "
-    assert html.count(prefix) == 2, "pinned escaped-marker shape changed"
-    html = html.replace(prefix, f"<p>{LITERAL_TEXT}")
-    # Pinned print HTML duplicates the heading and TOC target. Its docs
-    # page allocator assigns methods-2 to the second occurrence.
-    for entry in (HEADING, TOC_ENTRY):
-        assert html.count(entry) == 2, "pinned repeated-heading shape changed"
-        before, second, after = html.rpartition(entry)
-        html = before + second.replace('methods"', 'methods-2"') + after
-    # Preserve the native no-wrap span around inline math punctuation.
-    formula = r'(<p>An inline )(<svg .*?</svg>)(, followed by punctuation\.</p>)'
-    html, count = re.subn(
-        formula,
-        lambda m: m[1] + '<span style="white-space:nowrap">' + m[2] + ',</span>' + m[3][1:],
-        html,
-    )
-    assert count == 2, "pinned inline-math punctuation shape changed"
-    return html
-
-
-ORACLE = """
-from pathlib import Path
-import sys
-from scriptorium.project import load
-from scriptorium.docs import pages
-from scriptorium.render import prepare, render_html
-p = load(Path(sys.argv[1]))
-html, warnings = render_html(p.src, theme_name=p.theme, cwd=str(p.base_dir),
-                             vars=p.vars, project_meta=p.meta, execute=False)
-prepared = prepare(p.src, theme_name=p.theme, cwd=str(p.base_dir), vars=p.vars,
-                   project_meta=p.meta, execute=False, for_screen=True, site_html=True)
-docs, _ = pages(prepared.units)
-assert [(page.slug, page.title) for page in docs] == [
-    ("index", ""), ("chap-start", "Introduction"), ("methods", "Methods"),
-    ("methods-2", "Methods"),
-], [(page.slug, page.title) for page in docs]
-sys.stdout.write(html)
-"""
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--oracle", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     base = Path(__file__).absolute().parent / "fixtures" / "ordered"
-    candidate, oracle = args.candidate.resolve(), args.oracle.resolve()
+    candidate = args.candidate.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = base / "scriptorium.yaml"
-    reference_html = args.output / "reference.html"
     native_html = args.output / "native.html"
-    with reference_html.open("wb") as file:
-        subprocess.run(
-            [oracle / ".venv/bin/python", "-c", ORACLE, manifest],
-            cwd=oracle, env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
-            stdout=file, check=True,
-        )
     with native_html.open("wb") as file:
         subprocess.run([candidate, manifest], cwd=args.output, stdout=file, check=True)
-    compare(reference_html, native_html, base)
+    compare(native_html, base)
     contents = native_html.read_text(encoding="utf-8")
     mutations = [
         ("loss-after-marker", "A code span with", "REPLACED PROSE", "body mismatch"),
@@ -192,13 +129,13 @@ def main():
         mutant = args.output / f"{label}.html"
         mutant.write_text(altered, encoding="utf-8")
         try:
-            compare(reference_html, mutant, base, verbose=False)
+            compare(mutant, base, verbose=False)
         except AssertionError as error:
             assert str(error).startswith(expected), (label, error)
             print(f"Detected {label}: {error}")
         else:
             raise AssertionError(f"Undetected difference: {label}")
-    compare(reference_html, native_html, base)
+    compare(native_html, base)
     check_asset_roots(candidate, args.output.resolve(), base)
 
 
@@ -267,14 +204,17 @@ def check_asset_roots(candidate, output, fixtures):
             print(f"{source.suffix} asset root: selected, shadowed, changed and missing pixels checked")
 
 
-def compare(reference_html, native_html, base, verbose=True):
-    reference = Inventory(expected_html(reference_html.read_text(encoding="utf-8"), base))
+def compare(native_html, base, verbose=True):
     native = Inventory(native_html.read_text(encoding="utf-8"))
-    assert native.images == reference.images == ["images/x.png"] * 2, "image URL mismatch"
-    assert native.paths and native.paths == reference.paths, "formula path mismatch"
-    assert native.glyphs and native.glyphs == reference.glyphs, "formula glyph mismatch"
-    for index, (actual, expected) in enumerate(zip_longest(native.items, reference.items)):
-        assert actual == expected, f"body mismatch at {index}: {actual!r} != {expected!r}"
+
+    def digest(items):
+        return hashlib.sha256(json.dumps(items).encode()).hexdigest()
+
+    # The ordered fixture pins the DOM and glyph inventory validated at 2a502d8.
+    assert native.images == ["images/x.png"] * 2, "image URL mismatch"
+    assert digest(native.paths) == "55f8388a2ee18ba2a09f5ec4f041f9c21168216d37c0ab523c4a31fac15274b6", "formula path mismatch"
+    assert digest(native.glyphs) == "96e21307346ba468e19444e17dae7b06e2aa4acd05ab4a72e9168075e874991e", "formula glyph mismatch"
+    assert digest(native.items) == "acff1e266633f39563262fb474239efe30c1a7ed8fb781114a820a489348a25f", "body mismatch"
     for url in native.images:
         path = Path(unquote(urlsplit(urljoin(base.as_uri() + "/", url)).path))
         assert pixel(path) == (255, 0, 0)

@@ -28,17 +28,31 @@ rules:
     require:
       in: tools/qualification.json
       as: mention
-  - name: T1 and T3 preserve the release metadata generator
+  - name: T1 and T3 preserve the archive inventory
     severity: error
     extract:
       paths: tools/native_release.py
     require:
       in: .github/workflows/native-distribution.yml
       as: mention
-  - name: T0 and T1 check signed production drill evidence
+  - name: T0 and T1 check manual distribution integrity
     severity: error
     extract:
       paths: tests/test_native_release.py
     require:
       in: .github/workflows/tests.yml
+      as: mention
+  - name: T1 and T3 exercise the standalone PDF consumer
+    severity: error
+    extract:
+      paths: examples/pdf-consumer/check.py
+    require:
+      in: .github/workflows/tests.yml
+      as: mention
+  - name: T1 and T3 verify manual installation on each target
+    severity: error
+    extract:
+      paths: crates/scriptorium/tests/dist-install.py
+    require:
+      in: .github/workflows/native-distribution.yml
       as: mention

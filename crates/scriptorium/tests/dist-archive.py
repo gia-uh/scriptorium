@@ -277,25 +277,10 @@ def check(directory: Path, target: str) -> None:
                 return output.stdout
 
             import dist_profile
-            dist_profile.check(call, target)
-            refusal = call("self", "update")
-            assert refusal.returncode == 2, refusal
-            reason = "Unknown or invalid installation" if dist_profile.STABLE else "no release public key"
-            assert reason in refusal.stderr, refusal
-            assert not (binary.parent / "scriptorium.install.json").exists()
-            pending = binary.parent / ".scriptorium-update.json"
-            pending.write_text("{}", encoding="utf-8")
-            pending_before = pending.read_bytes()
-            for verb in (("--version",), ("self", "update")):
-                refused_state = call(*verb)
-                assert refused_state.returncode == 2, refused_state
-                if dist_profile.STABLE:
-                    assert "no release public key" not in refused_state.stderr and refused_state.stderr
-                else:
-                    assert "matching trusted build" in refused_state.stderr
-                assert pending.read_bytes() == pending_before
-                assert not pending.with_name(".scriptorium-update.lock").exists()
-            pending.unlink()
+            dist_profile.check(call, binary)
+            for name in (".scriptorium-update.json", "scriptorium.install.json"):
+                binary.with_name(name).write_text("{}", encoding="utf-8")
+            dist_profile.check(call, binary)
 
             (root / "sample.md").write_text(
                 "# Archive smoke\n\nAn equation $x^2 + y^2 = z^2$.\n\n"

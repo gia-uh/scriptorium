@@ -2012,7 +2012,15 @@ fn write_pdf_to<W: Write>(
     }
     context.set_named_destinations(named_destinations.iter().filter_map(|(id, destination)| {
         Some((
-            id.as_bytes().to_vec(),
+            if id.is_ascii() {
+                id.as_bytes().to_vec()
+            } else {
+                // PDF readers recognize Unicode destination names by the UTF-16BE BOM.
+                std::iter::once(0xfeff)
+                    .chain(id.encode_utf16())
+                    .flat_map(u16::to_be_bytes)
+                    .collect()
+            },
             pdf_destination(destination, &page_references, &page_sizes, crop)?,
         ))
     }));
