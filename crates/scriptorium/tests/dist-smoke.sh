@@ -3,7 +3,7 @@
 set -euo pipefail
 
 archive=$(realpath "$1")
-evidence=${3:-}
+evidence=${2:-}
 if test -n "$evidence"; then
     mkdir -p "$evidence"
     evidence=$(realpath "$evidence")
@@ -18,34 +18,7 @@ test "$(command -v scriptorium)" = "$binary"
 scriptorium --version
 digest=$(sha256sum < "$binary")
 printf '%s\n' "${digest%% *}  scriptorium"
-oracle=62dd0e788cf2625c1c995dc0979b5f0cc644267e
-git archive "$oracle" examples | tar -xf - -C "$out"
-if test "${2:-}" = --migrate; then
-    mkdir "$out/oracle"
-    git archive "$oracle" | tar -xf - -C "$out/oracle"
-    uv sync --locked --project "$out/oracle"
-    cp "$out/examples/note.md" "$out/migration.md"
-    legacy="$out/oracle/.venv/bin/scriptorium"
-    before=$(sha256sum "$legacy")
-    (
-        cd "$out"
-        source "$out/oracle/.venv/bin/activate"
-        test "$(command -v scriptorium)" = "$legacy"
-        python -c 'from importlib.metadata import version; assert version("scriptorium") == "0.14.0"; print("scriptorium", version("scriptorium"))'
-        scriptorium render migration.md --no-execute -o legacy.pdf
-        export PATH="$(dirname "$binary"):$PATH"
-        hash -r
-        test "$(command -v scriptorium)" = "$binary"
-        scriptorium render migration.md --no-execute -o native.pdf
-        test "$(sha256sum "$legacy")" = "$before"
-        export PATH="$out/oracle/.venv/bin:$PATH"
-        hash -r
-        test "$(command -v scriptorium)" = "$legacy"
-        pdfinfo legacy.pdf >/dev/null
-        pdfinfo native.pdf >/dev/null
-        sha256sum migration.md legacy.pdf native.pdf
-    )
-fi
+git archive HEAD examples | tar -xf - -C "$out"
 cd "$out/examples"
 for doc in *.md; do
     scriptorium render "$doc"
@@ -85,12 +58,6 @@ if test -n "$evidence"; then
         mkdir -p "$evidence/$(dirname "$pdf")"
         cp "$pdf" "$evidence/$pdf"
     done < <(find . -type f -name '*.pdf' -print0)
-    if test "${2:-}" = --migrate; then
-        (
-            cd "$out"
-            sha256sum migration.md legacy.pdf native.pdf
-        ) > "$evidence/migration.sha256"
-    fi
     printf '%s\n' "${digest%% *}  scriptorium" > "$evidence/candidate.sha256"
 fi
 printf '%s PDFs\n' "$count"

@@ -3,7 +3,6 @@ mod checkpoint;
 mod dev;
 mod edition;
 mod source_map;
-mod update;
 
 use scriptorium_core::{
     Input, Result, SourceIoError,
@@ -44,9 +43,12 @@ fn run() -> Result<u8> {
     }
     if matches!(verb.as_str(), "-h" | "--help") {
         println!(
-            "usage: scriptorium [-h] [--version] {{render,tangle,build,dev,self}} ...\n\n  render   render a Markdown file to PDF or HTML\n  tangle   extract export= code blocks to source files\n  build    render a project manifest\n  dev      preview edits and export a complete PDF\n  self update  check for an installer-managed update"
+            "usage: scriptorium [-h] [--version] {{render,tangle,build,dev,self}} ...\n\n  render   render a Markdown file to PDF or HTML\n  tangle   extract export= code blocks to source files\n  build    render a project manifest\n  dev      preview edits and export a complete PDF\n  self update  show manual upgrade guidance"
         );
         return Ok(0);
+    }
+    if verb == "self" && args.next().as_deref() == Some("update") {
+        return Err("Scriptorium requires a manual upgrade. Verify the new archive's SHA-256 and install it in a fresh directory. Cargo users can rebuild with cargo install --locked --path crates/scriptorium.".into());
     }
     if verb == "dev" {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -264,12 +266,7 @@ fn run() -> Result<u8> {
 }
 
 fn main() -> ExitCode {
-    let result = match update::before_command() {
-        Ok(Some(status)) => Ok(status),
-        Ok(None) => run(),
-        Err(error) => Err(error.to_string().into()),
-    };
-    match result {
+    match run() {
         Ok(status) => ExitCode::from(status),
         Err(error) => {
             eprintln!("{error}");

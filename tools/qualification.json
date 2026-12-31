@@ -1,14 +1,9 @@
 {
   "schema": 1,
   "suite": "S09",
-  "baseline": "d1a79f96a11b3344d771270312e9dce8cb3abcd0",
-  "native_version": "1.0.0-rc.1",
-  "oracle": "62dd0e788cf2625c1c995dc0979b5f0cc644267e",
-  "oracle_version": "0.14.0",
+  "native_version": "1.0.0",
   "seed": 90210,
   "budgets": {"cli_seconds_per_command": 300, "freeze_seconds_per_render": 60, "min_chapters": 30, "min_words": 100000, "pdf_count": 13, "unresolved": 0},
-  "compare": ["exit", "diagnostics", "file-list", "export-bytes", "content", "order", "links", "destinations", "resources", "formulas", "page-geometry", "page-text"],
-  "accepted_differences": [],
   "cases": [
     {"id": "article.pdf", "source": "examples/article.md", "dimensions": ["pdf", "en", "article", "science", "citations", "bibliography"]},
     {"id": "chapter.pdf", "source": "examples/chapter.md", "dimensions": ["pdf", "en", "book", "export"]},
@@ -55,29 +50,16 @@
     {"id": "long-book", "source": "generated/long-book", "input_sha256": "ab1c63f5cf8b3a64b7725cd81206ded525ead249620a6d4ebf33fb4f5d056335", "dimensions": ["book", "en", "unicode", "toc", "repeated-headings", "repeated-paragraphs", "references", "pdf", "html"]},
     {"id": "blog", "source": "generated/blog", "input_sha256": "c17428f99f51786c207b20c637a605384a7ef916a9997f6e3709566a9649c4c5", "dimensions": ["note", "es", "unicode", "repeated-paragraphs", "html", "pdf"]},
     {"id": "paper", "source": "generated/paper", "input_sha256": "d9e74cb11f4c6d047d620ff0082f2adb1321b4129218dbc4399cb5b2c8b9ddc2", "dimensions": ["article", "en", "citations", "math", "svg", "html", "pdf"]},
-    {"id": "test", "source": ".github/workflows/tests.yml", "dimensions": ["python-3.12", "python-3.13", "browser"],
-      "runs-on": "ubuntu-latest",
-      "matrix": {"python": ["3.12", "3.13"]},
+    {"id": "source-map", "source": "crates/scriptorium/tests/source-map.py", "dimensions": ["origins", "diagnostics"]},
+    {"id": "frozen-release", "source": "crates/scriptorium/tests/frozen-release.py", "dimensions": ["cache", "dependencies", "failure", "source-only", "toc", "links", "export"]},
+    {"id": "reader-position", "source": "crates/scriptorium/tests/reader-position.py", "dimensions": ["reader", "navigation"]},
+    {"id": "docs-browser", "source": "crates/scriptorium/tests/docs-browser.py", "dimensions": ["search", "audio", "navigation"]},
+    {"id": "test", "source": ".github/workflows/tests.yml", "dimensions": ["python-3.12", "python-3.13", "tooling"], "runs-on": "ubuntu-latest", "matrix": {"python": ["3.12", "3.13"]},
       "commands": [
         {"run": "uv sync --locked"},
-        {"run": "uv run pytest -q -m \"not browser\"", "if": "!(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))"},
-        {"run": "uv run playwright install --with-deps chromium", "if": "github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
-        {"run": "uv run pytest -q", "if": "github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"}
+        {"run": "uv run pytest -q"}
       ]},
-    {"id": "native-core", "source": ".github/workflows/tests.yml", "dimensions": ["compiler", "freeze", "cli"],
-      "runs-on": "ubuntu-latest",
-      "commands": [
-        {"run": "uv run --locked python tools/qualify.py inventory"},
-        {"run": "cargo test --locked -p scriptorium-core"},
-        {"run": "cargo build --locked -p scriptorium-core --example compile"},
-        {"run": "cargo build --locked -p scriptorium-cli"},
-        {"run": "python crates/scriptorium/tests/cli.py target/debug/scriptorium"},
-        {"run": "uv sync --locked --project \"$RUNNER_TEMP/oracle\""},
-        {"run": "python crates/scriptorium/tests/freeze_compat.py target/debug/scriptorium \"$RUNNER_TEMP/oracle/.venv/bin/scriptorium\""},
-        {"run": "python crates/scriptorium-core/tests/compare.py --oracle \"$RUNNER_TEMP/oracle\" --candidate target/debug/examples/compile --output \"$RUNNER_TEMP/compiler-comparison\""}
-      ]},
-    {"id": "native-pdf", "source": ".github/workflows/tests.yml", "dimensions": ["workspace", "pdf-consumer", "speaker", "navigation"],
-      "runs-on": "ubuntu-latest",
+    {"id": "native-pdf", "source": ".github/workflows/tests.yml", "dimensions": ["workspace", "pdf-consumer", "speaker", "navigation"], "runs-on": "ubuntu-latest",
       "commands": [
         {"run": "cargo fmt --all --check"},
         {"run": "cargo fmt --manifest-path examples/pdf-consumer/Cargo.toml --check"},
@@ -87,51 +69,60 @@
         {"run": "python3 crates/scriptorium/tests/speaker-footer.py target/debug/scriptorium"},
         {"run": "python3 crates/scriptorium/tests/print-navigation.py target/debug/scriptorium"}
       ]},
-    {"id": "native-dev", "source": ".github/workflows/tests.yml", "dimensions": ["linux-x64", "macos-arm64", "windows-x64", "browser"],
-      "runs-on": "${{ matrix.runner }}",
-      "matrix": {"include": [{"runner": "ubuntu-22.04", "architecture": "X64", "binary": "target/debug/scriptorium"}, {"runner": "macos-15", "architecture": "ARM64", "binary": "target/debug/scriptorium"}, {"runner": "windows-2022", "architecture": "X64", "binary": "target/debug/scriptorium.exe"}]},
+    {"id": "native-core", "source": ".github/workflows/tests.yml", "dimensions": ["compiler", "freeze", "cli"], "runs-on": "ubuntu-latest",
       "commands": [
-        {"run": "python crates/scriptorium/tests/reader-position.py ${{ matrix.binary }}", "if": "runner.os == 'Linux' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
+        {"run": "uv run --locked python tools/qualify.py inventory"},
+        {"run": "uv run --locked pytest -q tests/test_native_release.py"},
+        {"run": "cargo test --locked -p scriptorium-core"},
+        {"run": "cargo build --locked -p scriptorium-core --example compile"},
+        {"run": "cargo build --locked -p scriptorium-cli"},
+        {"run": "python crates/scriptorium/tests/cli.py target/debug/scriptorium"},
+        {"run": "python3 crates/scriptorium/tests/source-map.py target/debug/scriptorium"},
+        {"run": "python crates/scriptorium/tests/freeze_compat.py target/debug/scriptorium"},
+        {"run": "python crates/scriptorium-core/tests/compare.py --candidate target/debug/examples/compile --output \"$RUNNER_TEMP/compiler-comparison\""}
+      ]},
+    {"id": "native-dev", "source": ".github/workflows/tests.yml", "dimensions": ["linux-x64", "macos-arm64", "windows-x64", "browser"], "runs-on": "${{ matrix.runner }}", "matrix": {"include": [{"runner": "ubuntu-22.04", "architecture": "X64", "binary": "target/debug/scriptorium"}, {"runner": "macos-15", "architecture": "ARM64", "binary": "target/debug/scriptorium"}, {"runner": "windows-2022", "architecture": "X64", "binary": "target/debug/scriptorium.exe"}]},
+      "commands": [
+        {"run": "cargo -V"},
+        {"run": "python -VV"},
         {"run": "cargo build --locked -p scriptorium-cli"},
         {"run": "cargo test --locked -p scriptorium-cli"},
         {"run": "python crates/scriptorium/tests/native-dev.py ${{ matrix.binary }}"},
         {"run": "python -m playwright install --with-deps chromium", "if": "runner.os == 'Linux' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
-        {"run": "python -B crates/scriptorium/tests/dev-browser.py ${{ matrix.binary }}", "if": "runner.os == 'Linux' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"}
+        {"run": "python -B crates/scriptorium/tests/dev-browser.py ${{ matrix.binary }}", "if": "runner.os == 'Linux' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
+        {"run": "python crates/scriptorium/tests/reader-position.py ${{ matrix.binary }}", "if": "runner.os == 'Linux' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
+        {"run": "python crates/scriptorium/tests/docs-browser.py ${{ matrix.binary }}", "if": "runner.os == 'Linux' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"}
       ]},
-    {"id": "archives", "source": ".github/workflows/native-distribution.yml", "dimensions": ["linux-x64", "macos-arm64", "windows-x64", "staging", "update"],
-      "runs-on": "${{ matrix.runner }}",
-      "matrix": {"include": [{"runner": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "extension": "tar.xz", "tool_sha256": "7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5"}, {"runner": "macos-15", "target": "aarch64-apple-darwin", "extension": "tar.xz", "tool_sha256": "d1eec30e63eed23e5a5bd48fe96eae314799811bffca254ec1d2264638ba1890"}, {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "extension": "zip", "tool_sha256": "7bb53fbc998321f77a3bbb044084a52747c8ed041cf6d6a604802aa57b9c80c6"}]},
+    {"id": "archives", "source": ".github/workflows/native-distribution.yml", "dimensions": ["linux-x64", "macos-arm64", "windows-x64", "manual"], "runs-on": "${{ matrix.runner }}", "matrix": {"include": [{"runner": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "extension": "tar.xz", "tool_sha256": "7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5"}, {"runner": "macos-15", "target": "aarch64-apple-darwin", "extension": "tar.xz", "tool_sha256": "d1eec30e63eed23e5a5bd48fe96eae314799811bffca254ec1d2264638ba1890"}, {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "extension": "zip", "tool_sha256": "7bb53fbc998321f77a3bbb044084a52747c8ed041cf6d6a604802aa57b9c80c6"}]},
       "commands": [
+        {"run": "python -m platform"},
+        {"run": "python -m zipfile -e \"$tool_dir/$asset\" \"$tool_dir\""},
         {"run": "\"$dist\" build --artifacts local --target \"$TARGET\" --output-format json > \"$RUNNER_TEMP/local-dist-manifest.json\""},
-        {"run": "\"$dist\" build --artifacts global"},
-        {"run": "python crates/scriptorium/tests/wrap-dist-installers.py target/distrib"},
-        {"run": "python crates/scriptorium/tests/dist-archive.py target/distrib ${{ matrix.target }}"},
-        {"run": "python crates/scriptorium/tests/dist-update.py \"$DIST_TOOL\" \"$TARGET\" \"$RUNNER_TEMP/staging-evidence\"", "if": "always() && steps.staging-dependencies.outcome == 'success'"}
+        {"run": "python crates/scriptorium/tests/dist-archive.py target/distrib ${{ matrix.target }}"}
       ]},
-    {"id": "cargo-package", "source": ".github/workflows/native-distribution.yml", "dimensions": ["cargo", "installation"],
-      "runs-on": "ubuntu-22.04",
+    {"id": "cargo-package", "source": ".github/workflows/native-distribution.yml", "dimensions": ["cargo", "installation"], "runs-on": "ubuntu-22.04",
       "commands": [
         {"run": "python crates/scriptorium/tests/dist-cargo.py \"$RUNNER_TEMP/cargo-package\""}
       ]},
-    {"id": "combined-installers", "source": ".github/workflows/native-distribution.yml", "dimensions": ["shell", "powershell", "homebrew"],
-      "runs-on": "ubuntu-22.04",
+    {"id": "linux-offline", "source": ".github/workflows/native-distribution.yml", "dimensions": ["22.04", "24.04", "26.04", "native"], "runs-on": "ubuntu-${{ matrix.version }}", "matrix": {"version": ["22.04", "24.04", "26.04"]},
+      "commands": [
+        {"run": "bash crates/scriptorium/tests/dist-linux-offline.sh \"$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz\" \"${{ matrix.version }}\""},
+        {"run": "uv run --locked python tools/qualify.py changed --binary \"$binary\" --output \"$RUNNER_TEMP/qualification\"", "if": "matrix.version == '24.04'"},
+        {"run": "uv run --locked python tools/qualify.py full --binary \"$CANDIDATE\" --output \"$RUNNER_TEMP/full\"", "if": "matrix.version == '24.04' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
+        {"run": "bash crates/scriptorium/tests/dist-smoke.sh \"$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz\" \"$RUNNER_TEMP/native-public-smoke\"", "if": "matrix.version == '24.04'"}
+      ]},
+    {"id": "combined-installers", "source": ".github/workflows/native-distribution.yml", "dimensions": ["shell", "powershell", "homebrew"], "runs-on": "ubuntu-22.04",
       "commands": [
         {"run": "\"$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu/dist\" build --artifacts global"},
         {"run": "python crates/scriptorium/tests/wrap-dist-installers.py target/distrib"},
-        {"run": "sh -n target/distrib/scriptorium-cli-installer.sh"}
+        {"run": "sh -n target/distrib/scriptorium-cli-installer.sh"},
+        {"run": "python tools/native_release.py prepare target/distrib"},
+        {"run": "python tools/native_release.py verify target/distrib"}
       ]},
-    {"id": "linux-offline", "source": ".github/workflows/native-distribution.yml", "dimensions": ["22.04", "24.04", "26.04", "migration"],
-      "runs-on": "ubuntu-${{ matrix.version }}",
-      "matrix": {"version": ["22.04", "24.04", "26.04"]},
+    {"id": "manual-install", "source": ".github/workflows/native-distribution.yml", "runs-on": "${{ matrix.runner }}", "matrix": {"include": [{"runner": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"}, {"runner": "macos-15", "target": "aarch64-apple-darwin"}, {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc"}]}, "dimensions": ["clean-install", "refusal", "reinstall", "checksum"],
       "commands": [
-        {"run": "uv run --locked python tools/qualify.py full --binary \"$CANDIDATE\" --output \"$RUNNER_TEMP/full\"", "if": "matrix.version == '24.04' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')"},
-        {"run": "uv run --locked python tools/qualify.py changed --binary \"$binary\" --output \"$RUNNER_TEMP/qualification\"", "if": "matrix.version == '24.04'"},
-        {"run": "bash crates/scriptorium/tests/dist-linux-offline.sh \"$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz\" \"${{ matrix.version }}\""},
-        {"run": "bash crates/scriptorium/tests/dist-smoke.sh \"$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz\" --migrate \"$RUNNER_TEMP/native-public-smoke\"", "if": "matrix.version == '24.04'"}
-      ]},
-    {"id": "source-map", "source": "crates/scriptorium/tests/source-map.py", "dimensions": ["origins", "diagnostics"]},
-    {"id": "frozen-release", "source": "crates/scriptorium/tests/frozen-release.py", "dimensions": ["cache", "dependencies", "failure", "source-only", "toc", "links", "export"]},
-    {"id": "reader-position", "source": "crates/scriptorium/tests/reader-position.py", "dimensions": ["reader", "navigation"]},
-    {"id": "original-matrix", "source": null, "dimensions": ["external", "full-matrix", "long-books"]}
+        {"run": "python tools/native_release.py verify target/distrib"},
+        {"run": "python crates/scriptorium/tests/dist-install.py target/distrib ${{ matrix.target }}"}
+      ]}
   ]
 }

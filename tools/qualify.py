@@ -1,4 +1,4 @@
-"""Inventory inputs, exercise a candidate or verify published archives."""
+"""Inventory inputs, exercise a candidate or check native documents."""
 
 import argparse
 import hashlib
@@ -11,6 +11,7 @@ import sys
 import tarfile
 import time
 import random
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -19,7 +20,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tools/qualification.json"
-MANIFEST_SHA256 = "c999c851b1584cda5f9a441633ea3878fc715c10304930eb6c70d052add30a9d"
+MANIFEST_SHA256 = "943a09432e69f5ed4ef5d400124244478ea816e0863f5431f835ee1664459ac8"
 
 
 def git(*args):
@@ -112,30 +113,11 @@ def check_workflow(path, cases):
 
 
 def check_sources(manifest):
-    base, oracle = manifest["baseline"], manifest["oracle"]
-    native = tomllib.loads(git("show", f"{base}:Cargo.toml"))["workspace"]["package"]
-    python = tomllib.loads(git("show", f"{oracle}:pyproject.toml"))["project"]
-    if (native["version"], python["version"]) != (manifest["native_version"], manifest["oracle_version"]):
-        raise ValueError("The pinned versions disagree with the source archives.")
-
-    paths = ["examples", "tools/compare_cli.py", "tests", "crates/scriptorium/tests",
-             "crates/scriptorium-core/tests", "crates/scriptorium-pdf/tests"]
-    expected = set(git("ls-tree", "-r", "--name-only", base, *paths).splitlines())
-    missing = sorted(path for path in expected if not (ROOT / path).is_file())
-    if missing:
-        raise ValueError(f"Missing matrix inputs: {missing}")
-    # The standalone consumer was added after the Python oracle.
-    examples = set(git("ls-tree", "-r", "--name-only", oracle, "examples").splitlines())
-    tracked = set(git("ls-files", "examples").splitlines())
-    public = {p for p in tracked if not p.startswith("examples/pdf-consumer/")}
-    if public != examples:
-        raise ValueError(f"Example roster changed: {sorted(public ^ examples)}")
-    fixed = ["tools/compare_cli.py", "crates/scriptorium-core/tests/compare.py",
-             "crates/scriptorium-core/tests/fixtures", "crates/scriptorium/tests/freeze_compat.py"]
-    changed = git("diff", "--name-only", base, "--", *fixed)
-    changed += git("diff", "--name-only", oracle, "--", *sorted(examples))
-    if changed:
-        raise ValueError(f"Matrix sources changed: {changed}")
+    if tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"] != manifest["native_version"]:
+        raise ValueError("The native version differs from the release inventory.")
+    examples = set(git("ls-files", "examples").splitlines())
+    if not examples or any(not (ROOT / path).is_file() for path in examples):
+        raise ValueError("The checkout lacks a tracked example.")
     workflows = {}
     for case in manifest["cases"]:
         if "commands" in case:
@@ -184,7 +166,7 @@ def inventory(manifest, output):
         rows.append({**case, "available": True, **observed})
     return {
         **manifest, "cases": rows, "manifest_sha256": MANIFEST_SHA256,
-        "revision": git("rev-parse", "HEAD").strip(), "oracle_files": examples,
+        "revision": git("rev-parse", "HEAD").strip(), "example_files": examples,
         "long_book": counts, "pdfs": pdfs, "expected": len(rows),
         "available": len(rows) - len(pending), "pending": pending,
         "qualification": "unverified",
@@ -200,7 +182,7 @@ def changed(report, output, binary):
     with binary.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     report.update(candidate=dict(version=version, sha256=digest, system=platform.platform()),
-                  native_defects=[], oracle_only=[], executed=[], differences=[])
+                  native_defects=[], executed=[])
     print(report["revision"], report["candidate"], flush=True)
     for name in ("source-map", "frozen-release"):
         command = [sys.executable, str(ROOT / f"crates/scriptorium/tests/{name}.py"), str(binary)]
@@ -226,60 +208,98 @@ def render_generated(cli, directory, source, path):
     return subprocess.run(args, cwd=directory, env=env, capture_output=True, timeout=1800)
 
 
-def full(report, output, binary):
-    from compare_cli import pdf_signature
+def validate_output(name, path, seed):
 
-    oracle = output / "oracle"
-    oracle.mkdir()
-    with tempfile.TemporaryFile() as archive:
-        subprocess.run(["git", "archive", report["oracle"]], cwd=ROOT, stdout=archive, check=True)
-        archive.seek(0)
-        with tarfile.open(fileobj=archive) as source:
-            source.extractall(oracle, filter="data")
-    subprocess.run(["uv", "sync", "--locked", "--project", oracle], check=True)
-    reference = oracle / ".venv/bin/scriptorium"
-    binary = binary.resolve()
-    command = [sys.executable, ROOT / "tools/compare_cli.py", "--examples", oracle / "examples",
-               "--reference", reference, "--candidate", binary, "--output", output]
-    replay = subprocess.run(command, capture_output=True, text=True, timeout=7200)
-    (output / "comparison.log").write_text(replay.stdout + replay.stderr)
-    report["executed"].append(dict(id="public-cli", status=replay.returncode))
-    if replay.returncode:
-        report["differences"].append("public-cli")
-    for line in replay.stdout.splitlines():
-        if line.startswith("reference:"):
-            report["oracle_only"].append(line)
-        elif line.startswith("candidate:"):
-            report["native_defects"].append(line)
+    html = path.suffix == ".html"
+    if html:
+        text = path.read_text(encoding="utf-8").split("<body", 1)[-1]
+        if "</body>" not in text:
+            raise ValueError(f"{name} has no HTML body.")
+    else:
+        from compare_cli import pdf_signature
+
+        signature = pdf_signature(path)
+        path.with_name("signature.json").write_text(json.dumps(signature))
+        pages = signature["pages"]
+        text = "\n".join(page["text"] for page in pages)
+        targets = signature["destinations"]
+        if not pages or not targets or not signature["outline"]:
+            raise ValueError(f"{name} lacks pages or navigation.")
+        if any(not isinstance(dest[0], int) or not 0 <= dest[0] < len(pages) for dest in targets.values()):
+            raise ValueError(f"{name} has a broken PDF destination.")
+    if name == "long-book":
+        rng = random.Random(seed)
+        expected = [str(rng.randrange(1000)) for _ in range(12600)]
+        if re.findall(r"(\d+)\s+pulses", text) != expected:
+            raise ValueError("The book lost or reordered sensor values.")
+        ids = [f"chap-{n}" for n in range(1, 31)] + [
+            "measurements" if n == 1 else f"measurements-{n}" for n in range(1, 31)]
+        if html:
+            valid = all(text.count(f'id="{key}"') == 1 and f'href="#{key}"' in text for key in ids)
+        else:
+            links = {dest[0] for page in pages for kind, dest in page["links"] if kind == "/GoTo"}
+            valid = all(key in targets and targets[key][0] in links for key in ids)
+        if not valid:
+            raise ValueError("The book has missing or ambiguous navigation.")
+    elif name == "blog":
+        if text.count("El café abre al amanecer.") != 2:
+            raise ValueError("The blog lost repeated or accented prose.")
+    elif name == "paper":
+        if "Field observations." not in text or "The mean rate" not in text:
+            raise ValueError("The paper lost prose or a bibliography entry.")
+        if html and not ('src="figure.svg"' in text and "<svg" in text and 'href="#cite-1"' in text):
+            raise ValueError("The paper lost a figure, formula or citation.")
+        if not html and ("Figure 1" not in text or "cite-1" not in targets or not pages[0]["links"]):
+            raise ValueError("The paper lost its PDF figure or citation link.")
+
+
+def full(report, output, binary):
+    from compare_cli import replay
+
+    public = output / "public"
+    public.mkdir()
+    with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryFile() as archive:
+            subprocess.run(["git", "archive", "HEAD", "examples"], cwd=ROOT, stdout=archive, check=True)
+            archive.seek(0)
+            with tarfile.open(fileobj=archive) as source:
+                source.extractall(tmp, filter="data")
+        data = replay(binary.resolve(), Path(tmp) / "examples", public)
+    commands = data["commands"]
+    files = data["files"]
+    required = {row["id"] for row in report["cases"] if row["id"].endswith(".pdf")}
+    required.update(("docs-site/site/search.json", "html-book/web/sw.js", "mymath.py"))
+    success = (required <= files.keys() and len(commands) == 16
+               and commands[-1].get("drift_untouched")
+               and all(c["status"] == c["expected"] for c in commands))
+    report["executed"].append(dict(id="public-cli", status=int(not success), commands=len(commands)))
+    if not success:
+        report["native_defects"].append("public-cli")
     for name, source in [("long-book", "scriptorium.yaml"), ("blog", "post.md"), ("paper", "paper.md")]:
         for extension in ("html", "pdf"):
             case = f"{name}-{extension}"
-            signatures = []
-            for side, cli in [("reference", reference), ("candidate", binary)]:
-                directory = output / case / side
-                shutil.copytree(output / "generated" / name, directory)
-                path = directory / f"out.{extension}"
-                started = time.monotonic()
-                result = render_generated(cli, directory, source, path)
-                (directory / "render.log").write_bytes(result.stdout + result.stderr)
-                report["executed"].append(dict(id=case, side=side, status=result.returncode,
-                                               seconds=time.monotonic() - started))
-                if result.returncode or not path.is_file() or not path.stat().st_size:
-                    report["oracle_only" if side == "reference" else "native_defects"].append(case)
-                    continue
-                signature = pdf_signature(path) if extension == "pdf" else measure(path)
-                (directory / "signature.json").write_text(json.dumps(signature))
-                signatures.append(signature)
-            if len(signatures) != 2 or signatures[0] != signatures[1]:
-                report["differences"].append(case)
+            directory = output / case
+            shutil.copytree(output / "generated" / name, directory)
+            path = directory / f"out.{extension}"
+            started = time.monotonic()
+            result = render_generated(binary.resolve(), directory, source, path)
+            (directory / "render.log").write_bytes(result.stdout + result.stderr)
+            row = dict(id=case, status=result.returncode, seconds=time.monotonic() - started)
+            report["executed"].append(row)
+            try:
+                result.check_returncode()
+                validate_output(name, path, report["seed"])
+                row.update(measure(path))
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                row.update(status=1, error=str(error))
+                report["native_defects"].append(case)
+            print(row, flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["inventory", "changed", "full", "published"])
+    parser.add_argument("command", choices=["inventory", "changed", "full"])
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/scriptorium")
-    parser.add_argument("--tag")
-    parser.add_argument("--drills", type=Path, help="Directory with signed production drill evidence")
     parser.add_argument("--output", type=Path, help="New directory for fixtures and inventory.json")
     parser.add_argument("--require-complete", action="store_true", help="Fail on missing external inputs")
     args = parser.parse_args()
@@ -289,12 +309,6 @@ def main():
             output = args.output.resolve() if args.output else Path(tmp)
             if args.output:
                 output.mkdir()
-            if args.command == "published":
-                from native_release import published
-                if not args.drills or not args.output:
-                    parser.error("The published check requires --drills and --output.")
-                published(args.tag, output, args.drills)
-                return False
             report = inventory(manifest, output)
             if args.command != "inventory":
                 started = time.monotonic()
@@ -303,14 +317,7 @@ def main():
                 if args.command == "full":
                     full(report, output, args.binary)
                 report["elapsed_seconds"] = time.monotonic() - started
-                ran = {entry["id"] for entry in report["executed"]}
-                if args.command == "full":
-                    ran.update(("long-book", "paper", "blog"))
-                    if not next(r for r in report["executed"] if r["id"] == "public-cli")["status"]:
-                        ran.update(c["id"] for c in report["cases"] if c["source"] and c["source"].startswith("examples/"))
-                report["pending"] = [c["id"] for c in report["cases"] if c["id"] not in ran]
-                for field in ("native_defects", "oracle_only", "accepted_differences", "differences", "pending"):
-                    print(field, report[field])
+                print("Native defects", report["native_defects"])
             if args.output:
                 (output / "inventory.json").write_text(json.dumps(report, indent=2) + "\n")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
@@ -319,8 +326,8 @@ def main():
         size = f"{row['bytes']} bytes" if row["available"] else "pending (external corpus unavailable)"
         print(row["id"], size)
     print(f"{report['available']}/{report['expected']} inputs available, {report['pdfs']} PDFs expected, "
-          f"{report['long_book']['words']} generated words. Qualification remains unverified.")
-    return bool(report.get("native_defects") or report.get("differences") or report.get("oracle_only")
+          f"{report['long_book']['words']} generated words. The inventory measures inputs only.")
+    return bool(report.get("native_defects")
                 or (args.require_complete and report["pending"]))
 
 

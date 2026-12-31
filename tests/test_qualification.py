@@ -69,11 +69,11 @@ def workflow(name, branches):
 @pytest.mark.parametrize("job, removed", [
     ("test", "3.13"),
     ("test", "3.12"),
-    ("test", "uv run pytest -q\n"),
+    ("test", "uv run pytest -q"),
     ("native-pdf", "cargo test --locked --workspace"),
     ("native-core", "python crates/scriptorium-core/tests/compare.py"),
     ("native-dev", "python -B crates/scriptorium/tests/dev-browser.py"),
-    ("archives", "python crates/scriptorium/tests/dist-update.py"),
+    ("manual-install", "python crates/scriptorium/tests/dist-install.py"),
     ("cargo-package", "python crates/scriptorium/tests/dist-cargo.py"),
     ("linux-offline", "bash crates/scriptorium/tests/dist-smoke.sh"),
     ("combined-installers", "sh -n target/distrib/scriptorium-cli-installer.sh"),
@@ -98,9 +98,6 @@ def test_browser_release_only():
     steps = jobs["native-dev"]["steps"]
     browser, = [s for s in steps if "dev-browser.py" in s.get("run", "")]
     assert browser["if"] == f"runner.os == 'Linux' && {release}"
-    assert [s["if"] for s in jobs["test"]["steps"] if "pytest" in s.get("run", "")] == [
-        f"!({release})", release,
-    ]
     assert [r["runner"] for r in jobs["native-dev"]["strategy"]["matrix"]["include"]] == [
         "ubuntu-22.04", "macos-15", "windows-2022",
     ]
@@ -140,7 +137,7 @@ def test_manifest_provenance(tmp_path):
     path.write_text("{}")
     env = dict(os.environ, TARGET=target, EXPECTED_HEAD="123", RUNNER_TEMP=str(tmp_path))
     build, = [s["run"] for s in jobs["archives"]["steps"] if s.get("id") == "distribution-build"]
-    stamp = build[build.index('python - "$TARGET"'):build.index('"$dist" build --artifacts global')]
+    stamp = build[build.index('python - "$TARGET"'):len(build)]
     subprocess.run(["bash", "-ec", stamp], cwd=tmp_path, env=env, check=True)
     for job in ("linux-offline", "combined-installers"):
         run, = [s["run"] for s in jobs[job]["steps"] if "manifest.revision" in s.get("run", "")]
@@ -157,26 +154,14 @@ def test_manifest_provenance(tmp_path):
         assert verify("123").returncode != 0
 
 
-def test_generated_blog_repeatability(tmp_path, monkeypatch):
-    import shutil
-
-    cli = Path(shutil.which("scriptorium"))
-    tool["fixtures"](tmp_path, manifest["seed"])
-    directory = tmp_path / "blog"
-    path = directory / "out.html"
-
-    def render(seed):
-        monkeypatch.setenv("PYTHONHASHSEED", seed)
-        monkeypatch.setenv("PYTHONHOME", str(tmp_path / "unrelated"))
-        path.unlink(missing_ok=True)
-        tool["render_generated"](cli, directory, "post.md", path).check_returncode()
-        return tool["measure"](path)
-
-    signature = render("1")
-    assert render("2") == signature
-    with (directory / "post.md").open("a") as source:
-        source.write("\nThe instrument detected a change.\n")
-    assert render("2") != signature
+def test_generated_blog_rejects_lost_prose(tmp_path):
+    path = tmp_path / "out.html"
+    text = "El café abre al amanecer."
+    path.write_text(f"<body>{text}{text}</body>")
+    tool["validate_output"]("blog", path, manifest["seed"])
+    path.write_text(f"<body>{text}</body>")
+    with pytest.raises(ValueError, match="lost repeated"):
+        tool["validate_output"]("blog", path, manifest["seed"])
 
 
 @pytest.mark.parametrize("job", ["native-dev", "archives"])

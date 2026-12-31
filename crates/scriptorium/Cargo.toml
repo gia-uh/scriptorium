@@ -12,20 +12,10 @@ repository.workspace = true
 name = "scriptorium"
 path = "src/main.rs"
 
-[features]
-staging-update = []
-
 [dependencies]
-ed25519-dalek = { version = "=3.0.0" }
-flate2 = "1.1"
-semver = "1"
 serde = { version = "1", features = ["derive"] }
-tar = "0.4"
-time = { version = "=0.3.55", features = ["parsing", "macros"] }
-toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
-ureq = { version = "=3.5.0", default-features = false, features = ["rustls"] }
-scriptorium-core = { path = "../scriptorium-core", version = "=1.0.0-rc.1" }
-scriptorium-pdf = { path = "../scriptorium-pdf", version = "=1.0.0-rc.1" }
+scriptorium-core = { path = "../scriptorium-core", version = "=1.0.0" }
+scriptorium-pdf = { path = "../scriptorium-pdf", version = "=1.0.0" }
 serde_yaml = "0.9.34"
 url = "2.5"
 tempfile = "3"

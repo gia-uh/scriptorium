@@ -44,20 +44,11 @@ cd /tmp/install
 status=0
 ./scriptorium self update >/tmp/update.log 2>&1 || status=$?
 test "$status" -eq 2
-case "$profile" in
-    candidate) grep "no release public key" /tmp/update.log ;;
-    stable)
-        grep "Unknown or invalid installation" /tmp/update.log
-        ./scriptorium --internal-install-receipt shell > scriptorium.install.json
-        sha256sum scriptorium scriptorium.install.json > before
-        status=0
-        ./scriptorium self update >/tmp/update.log 2>&1 || status=$?
-        test "$status" -eq 1
-        grep "Self-update failed" /tmp/update.log
-        sha256sum -c before
-        ;;
-    *) exit 1 ;;
-esac
+test "$profile" = manual
+grep "manual upgrade" /tmp/update.log
+grep "SHA-256" /tmp/update.log
+cmp /fixture/scriptorium ./scriptorium
+test "$(ls -A)" = scriptorium
 LD_DEBUG=libs /fixture/scriptorium render /fixture/equation.md --no-execute -o /tmp/equation.pdf
 test "$(head -c 5 /tmp/equation.pdf)" = "%PDF-"
 sha256sum /fixture/scriptorium /tmp/equation.pdf
