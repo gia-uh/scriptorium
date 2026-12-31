@@ -4,18 +4,25 @@ All notable changes to this project are documented here. Format: Keep a Changelo
 
 ## [Unreleased]
 
+## [1.0.0] - Pending qualification
+
 ### Native CLI
 
-- Add the 1.0.0-rc.1 native release candidate for Linux x86-64, macOS arm64
-  and Windows x86-64. Document installation from a repository checkout with
+- The CLI maps rendered blocks to source byte ranges and checks frozen
+  results against a caller-supplied policy without executing document code.
+- The distribution targets Linux x86-64, macOS arm64 and Windows x86-64.
+  The installation guide covers builds from a repository checkout with
   `cargo install --locked --path crates/scriptorium`, its Rust toolchain and
   Linux `pkg-config`/fontconfig development prerequisites, and the four
   documented Umbruch patches kept in `vendor/umbruch/PATCH.md`. No 1.0 release
   or crates.io package is published yet; registry installation is deferred.
-- Report Cargo ownership on `scriptorium self update` and direct Cargo-owned
-  installations to `cargo install --locked --path crates/scriptorium` from the
-  repository root (using the same root if customized), refusing without
-  changing files.
+- Rust replaces the Python engine and CLI package. The v0.14.0 tag
+  preserves the previous implementation. Python remains available for
+  user programs and tests.
+- The CLI refuses self updates before network or filesystem operations.
+  Users install new versions manually in a fresh directory. The distribution
+  records archive, executable and installer checksums against the Git revision.
+- The native PDF writer preserves Unicode destination names.
 - Render PDFs, offline books, and documentation sites from Markdown or a
   project manifest. Fixed decks report the slide number when content overflows.
 - Publish checkpoint commands in print and chapter-scoped downloads in both web

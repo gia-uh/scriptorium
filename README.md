@@ -32,10 +32,8 @@ PDF" yields real, controlled pages.
 
 ## Highlights
 
-- **Exact-geometry PDF.** The `galley` engine measures rendered content and packs
-  it into fixed pages: keep-together blocks, headings that don't strand, code and
-  tables that split cleanly across a break, and a drift guard that catches any
-  page that overflows its box.
+- **PDF rendering.** The Rust renderer uses Umbruch for paged documents
+  and reports overflow in fixed slides.
 - **Themes as project templates.** Themes inherit (`extends:`) and customize by
   `accent`, fonts, and other vars — rebrand a document without touching CSS. The
   default lineup spans **note → article → report → book → deck**.
@@ -45,16 +43,15 @@ PDF" yields real, controlled pages.
   imports — no Jupyter, no kernels.
 - **Tangle.** `export=` code blocks extract into real source files
   (illiterate-compatible), with per-block provenance labels (file + line range).
-- **Math without Node.** Inline `$…$` and display `$$…$$` render to SVG via
-  quickjax (MathJax in an embedded QuickJS engine) — pure Python, no Node, no
-  LaTeX install.
+- **Math without Node.** The native engine renders inline and display math
+  as SVG without a separate Node or LaTeX installation.
 - **CSS-native numbering and cross-references.** Chapter/section numbering, `@ref`
   cross-references, and TOC page numbers are resolved by CSS counters and
   `target-counter` — no numbering pass in the engine.
 
 ## Install
 
-### Native CLI (1.0 release candidate)
+### Native CLI (1.0.0)
 
 The 1.0 CLI is a native executable. From a repository checkout, using the Rust
 toolchain pinned in `rust-toolchain.toml`:
@@ -72,33 +69,20 @@ repository vendors its renderer under `vendor/umbruch` with four patches
 documented in [`vendor/umbruch/PATCH.md`](vendor/umbruch/PATCH.md); the lockfile
 resolves those local sources, not a registry package. crates.io publication and
 registry installation are deferred; do not use `cargo install scriptorium-cli`.
-Version 1.0.0-rc.1 is a release candidate under qualification: no 1.0 release or
-published binary archive is available yet. See
-[`docs/native-installation.md`](docs/native-installation.md) for runtime
+The team is testing version 1.0.0 before publication. The guide at
+[`docs/native-installation.md`](docs/native-installation.md) covers runtime
 requirements, staged archives and installers, updates and removal.
 
-### Python reference (0.14.0)
+### Migration from 0.14.0
 
-The Python implementation remains the compatibility test reference. PDFs print
-through **WeasyPrint**, which needs a few system libraries (Pango, Cairo,
-GDK-PixBuf, libffi) — see the
-[WeasyPrint install docs](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#installation)
-for your platform. WeasyPrint is the `pdf` extra:
+Rust is the only supported engine in 1.0. The Python engine remains in
+[v0.14.0](https://github.com/gia-uh/scriptorium/tree/v0.14.0). A manual
+installation in a new directory preserves the previous environment.
+The command `scriptorium self update` returns status 2 and explains the
+manual procedure. The CLI never downloads or activates upgrades.
 
-```bash
-uv pip install 'scriptorium[pdf] @ git+https://github.com/gia-uh/scriptorium'
-# or, from a clone:
-uv pip install -e '.[pdf]'
-```
-
-Without the extra, scriptorium renders HTML only: `scriptorium render doc.md --html`
-writes `doc.html`, and `scriptorium.render.render_html(src)` returns the same
-document as a string. Decks always need the extra, because their slides are
-measured by WeasyPrint.
-
-`render_html(src, cwd=…, frozen=True)` shows cached code outputs without running
-anything: a block that never ran shows its source and a warning. A project sets
-`execute: {timeout: 600, interpreters: {…}}` in `scriptorium.yaml`.
+The CLI renders stored results with `scriptorium render doc.md --frozen`.
+A project can configure interpreters and timeouts in `scriptorium.yaml`.
 
 The freeze cache (`.scriptorium/freeze.json` in the project directory) keys each
 block on its own source and the chain it runs on, so editing prose re-runs
@@ -109,7 +93,7 @@ wrote, which a per-block key would serve stale. Neither key sees the code a
 block imports, so whatever caches the freeze file (a CI cache, say) must key on
 that code too.
 
-Requires Python 3.12+. Vendored fonts (Inter, Source Serif 4, JetBrains Mono)
+Vendored fonts (Inter, Source Serif 4, JetBrains Mono)
 ship with the themes, so output is self-contained.
 
 ## Quickstart
@@ -525,16 +509,8 @@ header: { right: "Contract {contract}" }
 footer: { center: "Page {page} of {total}" }
 ```
 
-The full design is in [`docs/design.md`](docs/design.md).
-
-## Status
-
-The native **1.0.0-rc.1** release candidate is under qualification; no 1.0
-release, published binary archive or crates.io package is available yet. The
-Python **0.14.0** implementation remains the compatibility test reference.
-Solid and in use: exact-geometry PDF, the theme system, code execution, tangle,
-math, footnotes, citations, and the deck format. On the roadmap: a lean
-HTML-book renderer and EPUB output, real floats, and CSL citations.
+The [source map guide](docs/native-source-map.md) describes the native
+render report and block locations.
 
 ## License
 
