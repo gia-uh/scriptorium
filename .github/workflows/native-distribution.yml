@@ -52,7 +52,7 @@ jobs:
           git rev-parse HEAD
           rustc -Vv
           python -m platform
-      - name: Build archives and generate installer templates
+      - name: Build native archives
         id: distribution-build
         shell: bash
         run: |
@@ -81,9 +81,6 @@ jobs:
           digest = hashlib.sha256(path.read_bytes()).hexdigest()
           path.with_suffix(".revision").write_bytes(f"{sys.argv[2]} {digest}\n".encode())
           PYTHON
-          "$dist" build --artifacts global
-      - name: Add ownership receipts to the generated installers
-        run: python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
       - name: Exercise the unpacked CLI
         run: python crates/scriptorium/tests/dist-archive.py target/distrib ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
@@ -96,24 +93,7 @@ jobs:
             target/distrib/*.sha256
             target/distrib/*-dist-manifest.json
             target/distrib/*-dist-manifest.revision
-            target/distrib/*installer.*
-            target/distrib/scriptorium.rb
           retention-days: 90
-
-      - name: Install the staged-test signature dependency
-        id: staging-dependencies
-        if: always() && steps.distribution-build.outcome == 'success'
-        run: python -m pip install cryptography==46.0.5
-      - name: Exercise signed staging through the generated installers
-        if: always() && steps.staging-dependencies.outcome == 'success'
-        shell: bash
-        run: python crates/scriptorium/tests/dist-update.py "$DIST_TOOL" "$TARGET" "$RUNNER_TEMP/staging-evidence"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: signed-staging-${{ matrix.target }}
-          path: ${{ runner.temp }}/staging-evidence/
-          retention-days: 7
 
   cargo-package:
     runs-on: ubuntu-22.04
@@ -136,7 +116,7 @@ jobs:
         with:
           name: cargo-local-package
           path: ${{ runner.temp }}/cargo-package/
-          retention-days: 7
+          retention-days: 90
 
   linux-offline:
     needs: archives
@@ -185,10 +165,10 @@ jobs:
           test -x "$binary"
           uv run --locked python tools/qualify.py changed --binary "$binary" --output "$RUNNER_TEMP/qualification"
           echo "CANDIDATE=$binary" >> "$GITHUB_ENV"
-      - name: Compare all public examples and the generated book
+      - name: Validate native HTML, PDF and the generated book
         if: matrix.version == '24.04' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         run: |
-          sudo apt-get update && sudo apt-get install -y poppler-utils libpango-1.0-0 libpangoft2-1.0-0
+          sudo apt-get update && sudo apt-get install -y poppler-utils
           uv run --locked python tools/qualify.py full --binary "$CANDIDATE" --output "$RUNNER_TEMP/full"
       - uses: actions/upload-artifact@v4
         if: always() && matrix.version == '24.04'
@@ -197,26 +177,20 @@ jobs:
           retention-days: 90
           path: |
             ${{ runner.temp }}/qualification/
-            ${{ runner.temp }}/full/*.json
-            ${{ runner.temp }}/full/*.log
-            ${{ runner.temp }}/full/*/*/signature.json
-            ${{ runner.temp }}/full/*/*/render.log
-            ${{ runner.temp }}/full/*/*/out.html
-            ${{ runner.temp }}/full/*/*/out.pdf
-            ${{ runner.temp }}/full/compat-*/*/*.json
+            ${{ runner.temp }}/full/
       - name: Replay the pinned public examples with the archived CLI
         if: matrix.version == '24.04'
         run: |
           sudo apt-get update && sudo apt-get install -y poppler-utils
           bash crates/scriptorium/tests/dist-smoke.sh \
             "$RUNNER_TEMP/dist-archive/scriptorium-cli-x86_64-unknown-linux-gnu.tar.gz" \
-            --migrate "$RUNNER_TEMP/native-public-smoke"
+            "$RUNNER_TEMP/native-public-smoke"
       - uses: actions/upload-artifact@v4
         if: matrix.version == '24.04'
         with:
           name: native-public-smoke
           path: ${{ runner.temp }}/native-public-smoke/
-          retention-days: 7
+          retention-days: 90
 
   combined-installers:
     needs: archives
@@ -255,16 +229,14 @@ jobs:
             expected=$(awk 'NF { print $1; exit }' "$source/$archive.sha256")
             test "${#expected}" = 64
             printf '%s  %s\n' "$expected" "$source/$archive" | sha256sum --strict -c -
-            cp "$source/$target-dist-manifest.json" target/distrib/
+            cp "$manifest.json" "$manifest.revision" target/distrib/
             cp "$source/$archive.sha256" "$source/$archive" target/distrib/
           done
           "$RUNNER_TEMP/cargo-dist-x86_64-unknown-linux-gnu/dist" build --artifacts global
           python crates/scriptorium/tests/wrap-dist-installers.py target/distrib
           sh -n target/distrib/scriptorium-cli-installer.sh
-          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
-          if [[ "$version" != *-* ]]; then
-            python tools/native_release.py prepare target/distrib --expires "$(date -u -d '+90 days' +%FT%TZ)"
-          fi
+          python tools/native_release.py prepare target/distrib
+          python tools/native_release.py verify target/distrib
       - uses: actions/upload-artifact@v4
         with:
           name: combined-installers
@@ -272,6 +244,39 @@ jobs:
             target/distrib/scriptorium-cli-installer.sh
             target/distrib/scriptorium-cli-installer.ps1
             target/distrib/scriptorium.rb
-            target/distrib/sha256.sum
-            target/distrib/scriptorium-update-v1.json
-          retention-days: 7
+            target/distrib/scriptorium-archives.json
+          retention-days: 90
+
+  manual-install:
+    needs: combined-installers
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: target/distrib
+      - uses: actions/download-artifact@v4
+        with:
+          name: combined-installers
+          path: target/distrib
+      - run: python tools/native_release.py verify target/distrib
+      - run: python crates/scriptorium/tests/dist-install.py target/distrib ${{ matrix.target }}

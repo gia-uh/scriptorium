@@ -1,28 +1,31 @@
-# Releasing
+---
+when: preparing a native release or verifying its manual distribution
+---
 
-*When to reach for it: cutting a new version.*
+# Native releases
 
-Atomic: steps 1–5 leave no observable state if they fail; only 6–8 are
-irreversible, so they're last.
+The coordinator creates a release branch from green main and submits a PR
+against that branch. The version change covers the workspace, exact internal
+crate constraints, both Cargo lockfiles, release inventory and changelog.
+The Python environment contains test dependencies only.
 
-1. **Preconditions.** Clean tree (`git status --porcelain` empty), on `main`,
-   up to date with `origin`.
-2. **Pick the bump** from commits since the last tag: any `feat:` → **minor**, a
-   `!:` / `BREAKING CHANGE:` → **major**, else **patch**. We're pre-1.0, so a
-   feature is a minor (`0.x.0`).
-3. **Gate.** `uv run pytest` — must pass.
-4. **Bump `version`** in `pyproject.toml` (no leading `v`; the tag gets `v`).
-5. **CHANGELOG.md** — move `## [Unreleased]` to `## [vX.Y.Z] - <date>` with a
-   fresh `## [Unreleased]` above; group commit subjects into `### Features` /
-   `### Fixes` / `### Other`.
-6. **Commit** `chore(release): vX.Y.Z`.
-7. **Tag + push**: `git tag -a vX.Y.Z -m "…"`, then push `main` and the tag.
-8. **Publish**: `gh release create vX.Y.Z --generate-notes --title "vX.Y.Z"`.
+The PR checks and the release push use the actual candidate SHA. The release
+push also runs browser tests and the full native selector in
+`tools/README.md`. The PDF job builds the standalone consumer with its own
+lockfile. The combined job checks every archive and build manifest before
+generating the installers. The three installation jobs use those exact
+installers and a local mirror. Missing evidence for an asset blocks its
+distribution. A runner allocation failure provides no evidence about the asset.
 
-## Going public / to PyPI (when ready)
+The operator keeps the three archives, their individual checksums, the
+combined Shell and PowerShell installers, the Homebrew formula and
+`scriptorium-archives.json` from the same tested run. A separate verifier
+checks the inventory from the matching checkout before any release.
 
-- Confirm no private references anywhere (`grep -rniE` for anything project- or
-  person-specific beyond the author name and generic examples).
-- `gh repo edit apiad/scriptorium --visibility public`.
-- PyPI: `uv build` then `uv publish` (needs a token). Note in the README that
-  WeasyPrint pulls system libs and `quickjax` bundles a JS engine.
+```bash
+python3 tools/native_release.py verify /path/to/distribution
+```
+
+The operator compares the inventory digest with the recorded build output.
+A checksum detects changed bytes. The manual release has no signing service
+or automatic upgrade feed. Tagging and publication require separate approval.
