@@ -43,6 +43,8 @@ def brew_install(directory, archive, root, expected):
     (tap / "Formula").mkdir(exist_ok=True)
     shutil.copyfile(directory / "scriptorium.rb", tap / "Formula/scriptorium.rb")
     formula = "draft/staging/scriptorium"
+    # The preceding verification binds this exact formula to the build inventory.
+    brew("trust", "--formula", formula)
     cache = Path(brew("--cache", "--build-from-source", formula))
     assert cache.is_relative_to(root)
     cache.parent.mkdir(parents=True, exist_ok=True)
